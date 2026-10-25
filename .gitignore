@@ -6,6 +6,10 @@ venv/
 .env
 .env.*
 !.env.example
+*.pem
+*.key
+*.cert
+secrets/
 
 # Python cache
 __pycache__/
