@@ -4,17 +4,17 @@ An enterprise-grade document intelligence system designed to ingest complex mult
 
 ---
 
-## Project Status: Phase 4 (PDF Text Chunking & Embedding Generation)
+## Project Status: Phase 5 (FAISS Vector Database & Semantic Retrieval)
 
 > **Current Implementation State:**
-> This repository is currently in **Phase 4: PDF Text Chunking and Embedding Generation**. It implements:
+> This repository is currently in **Phase 5: FAISS Vector Database and Semantic Retrieval**. It implements:
 > - Excel questionnaire ingestion (`POST /api/v1/questionnaires/upload`) with row-number preservation and flexible column resolution.
 > - Multi-PDF document ingestion (`POST /api/v1/documents/upload`) using PyMuPDF with page-by-page text extraction and original 1-based page number preservation.
-> - Page-aware text chunking (`app/services/text_chunker.py`) powered by LangChain's `RecursiveCharacterTextSplitter` with configurable chunk size, overlap, and full citation provenance (`document_id`, `filename`, `page_number`, `chunk_index`).
-> - Provider-abstracted embedding generation (`app/services/embeddings.py`) using `HuggingFaceEmbeddings` (`sentence-transformers/all-MiniLM-L6-v2`, 384-dimensional vectors).
-> - Zero permanent disk persistence and privacy-safe logging (no document text or credentials logged).
+> - Page-aware text chunking (`app/services/text_chunker.py`) powered by LangChain's `RecursiveCharacterTextSplitter`.
+> - Local embedding generation (`app/services/embeddings.py`) using `HuggingFaceEmbeddings` (`sentence-transformers/all-MiniLM-L6-v2`, 384-dimensional vectors).
+> - Local FAISS vector storage (`app/services/vector_store.py`) and semantic retrieval (`app/services/retriever.py`) with persistence, duplicate chunk prevention, top-K ranking, similarity scores, and source citations.
 >
-> *Future phases will introduce FAISS vector indexing, semantic retrieval, and agentic RAG.*
+> *Future phases will introduce Agentic RAG answer generation and Excel workbook prepopulation.*
 
 ---
 
@@ -43,21 +43,25 @@ intelligent-questionnaire-rag/
 │   │   ├── document.py              # ExtractedPage & DocumentUploadResponse schemas
 │   │   ├── embedding.py             # EmbeddingResult & EmbeddingBatchResponse schemas
 │   │   ├── health.py                # Health response schema
-│   │   └── questionnaire.py         # ExtractedQuestion & QuestionnaireUploadResponse schemas
+│   │   ├── questionnaire.py         # ExtractedQuestion & QuestionnaireUploadResponse schemas
+│   │   └── retrieval.py             # RetrievedChunk, SourceCitation & QuestionRetrievalResult schemas
 │   └── services/                    # Domain and ingestion business logic
 │       ├── __init__.py
 │       ├── embeddings.py            # EmbeddingProvider abstraction & HuggingFaceEmbeddingProvider
 │       ├── file_validation.py       # Shared upload size, extension, and filename sanitization
 │       ├── pdf_parser.py            # In-memory PyMuPDF parsing and page-level extraction
 │       ├── questionnaire_parser.py  # In-memory Excel parsing, validation, and row extraction
-│       └── text_chunker.py          # Page-aware LangChain RecursiveCharacterTextSplitter chunker
+│       ├── retriever.py             # SemanticRetriever connecting embeddings, FAISS & questions
+│       ├── text_chunker.py          # Page-aware LangChain RecursiveCharacterTextSplitter chunker
+│       └── vector_store.py          # Local FAISS IndexFlatIP store with persistence & dedup
 ├── tests/
 │   ├── __init__.py
 │   ├── test_chunker.py              # Text chunking & config validation tests
 │   ├── test_documents.py            # PDF ingestion, validation, and page extraction tests
 │   ├── test_embeddings.py           # Mocked HuggingFace embedding & error handling tests
 │   ├── test_health.py               # Health & documentation endpoint tests
-│   └── test_questionnaires.py       # Excel ingestion, validation, and parsing unit tests
+│   ├── test_questionnaires.py       # Excel ingestion, validation, and parsing unit tests
+│   └── test_retrieval.py            # FAISS indexing, persistence, and retrieval unit tests
 ├── .env.example                     # Environment configuration template
 ├── .gitignore                       # Git exclusion rules
 ├── pyproject.toml                   # Ruff and pytest tool configuration
@@ -317,6 +321,25 @@ Add or override these in `.env` (validated by Pydantic Settings; `CHUNK_OVERLAP`
 
 ---
 
+## FAISS Vector Database & Semantic Retrieval (Phase 5)
+
+### How Indexing & Persistence Work
+- **FAISS Vector Store (`FaissVectorStore`)**: Uses `faiss.IndexFlatIP` with L2-normalized 384-dimensional vectors so inner-product scores equal exact cosine similarity (`[-1.0, 1.0]`).
+- **Local Persistence**: Calling `store.save(directory)` writes `index.faiss` and a JSON metadata file `metadata.json` (preserving `chunk_id`, `document_id`, `filename`, `page_number`, `chunk_index`, and `chunk_text`). Calling `FaissVectorStore.load(directory)` restores the index and metadata for subsequent queries.
+- **Duplicate Prevention**: Both `FaissVectorStore` and `SemanticRetriever` track indexed `chunk_id` values so re-indexing the same PDF or chunks skips duplicates without inflating the index or re-running embedding inference.
+
+### Semantic Retrieval for Questionnaire Questions
+- **`SemanticRetriever.index_documents(...)`**: Chunks one or more `ParsedDocument` objects, generates embeddings via `HuggingFaceEmbeddingProvider`, and indexes them in FAISS.
+- **`SemanticRetriever.retrieve_for_questions(...)`**: Batch-embeds extracted Excel `ExtractedQuestion` objects and retrieves the top-K matching PDF chunks (`RetrievedChunk`) with cosine similarity scores and `SourceCitation` metadata (`document_id`, `filename`, `page_number`, `chunk_id`, `chunk_index`).
+
+### Phase 5 Configuration Variables
+Add or override these in `.env`:
+- `VECTOR_STORE_DIR`: Local directory for persisting the FAISS index and metadata (default: `"vector_store"`).
+- `RETRIEVAL_TOP_K`: Default number of top relevant chunks returned per question (default: `5`, range `1..50`).
+- `RETRIEVAL_MIN_SCORE`: Minimum cosine similarity threshold for returned matches (default: `0.0`, range `-1.0..1.0`).
+
+---
+
 ## Roadmap & Planned Phases
 
 - [x] **Phase 1: Backend Foundation**
@@ -327,11 +350,11 @@ Add or override these in `.env` (validated by Pydantic Settings; `CHUNK_OVERLAP`
   - Multi-PDF ingestion with PyMuPDF, page-level text extraction, original page-number preservation, security validation, and OCR-requirement flagging.
 - [x] **Phase 4: PDF Text Chunking & Embedding Generation**
   - Page-aware text chunking with LangChain `RecursiveCharacterTextSplitter`, provenance preservation, `EmbeddingProvider` abstraction, and `HuggingFaceEmbeddings` (`sentence-transformers/all-MiniLM-L6-v2`).
-- [ ] **Phase 5: Vector Storage & Hybrid Retrieval**
-  - Indexing embeddings into FAISS, semantic similarity search, and metadata filtering.
-- [ ] **Phase 5: Agentic RAG Reasoning & Citation Grounding**
+- [x] **Phase 5: FAISS Vector Database & Semantic Retrieval**
+  - Local FAISS `IndexFlatIP` persistence, duplicate chunk prevention, multi-PDF indexing, and top-K semantic retrieval with similarity scores and source citations.
+- [ ] **Phase 6: Agentic RAG Reasoning & Citation Grounding**
   - Multi-step retrieval agent, question-evidence matching, confidence scoring, and strict citation grounding.
-- [ ] **Phase 6: Questionnaire Prepopulation & Excel Export**
+- [ ] **Phase 7: Questionnaire Prepopulation & Excel Export**
   - Writing grounded answers and citations back into original Excel template formats while preserving styles and formatting.
-- [ ] **Phase 7: Cloud-Native Architecture & Containerization**
-  - Docker containerization, asynchronous worker queues, S3 storage integration, and enterprise security hardening.
+- [ ] **Phase 8: Cloud-Native Architecture & Containerization**
+  - Docker containerization, asynchronous worker queues, and enterprise security hardening.

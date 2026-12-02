@@ -18,6 +18,12 @@ from app.schemas.questionnaire import (
     QuestionnaireMetadata,
     QuestionnaireUploadResponse,
 )
+from app.schemas.retrieval import (
+    IndexSummary,
+    QuestionRetrievalResult,
+    RetrievedChunk,
+    SourceCitation,
+)
 
 __all__ = [
     "ChunkMetadata",
@@ -29,8 +35,12 @@ __all__ = [
     "ExtractedPage",
     "ExtractedQuestion",
     "HealthResponse",
+    "IndexSummary",
     "ParsedDocument",
+    "QuestionRetrievalResult",
     "QuestionnaireMetadata",
     "QuestionnaireUploadResponse",
+    "RetrievedChunk",
+    "SourceCitation",
     "TextChunk",
 ]

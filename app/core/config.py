@@ -10,7 +10,7 @@ class Settings(BaseSettings):
     """Application runtime settings and environment configuration."""
 
     PROJECT_NAME: str = "Intelligent Questionnaire Prepopulation API"
-    VERSION: str = "0.4.0"
+    VERSION: str = "0.5.0"
     DESCRIPTION: str = (
         "Enterprise document intelligence backend for automated questionnaire prepopulation "
         "using Agentic RAG and LLMs."
@@ -50,6 +50,25 @@ class Settings(BaseSettings):
         ge=1,
         le=256,
         description="Number of chunks processed per embedding batch",
+    )
+
+    # FAISS Vector Store & Retrieval Configuration
+    VECTOR_STORE_DIR: str = Field(
+        default="vector_store",
+        min_length=1,
+        description="Local directory for persisting the FAISS index and chunk metadata",
+    )
+    RETRIEVAL_TOP_K: int = Field(
+        default=5,
+        ge=1,
+        le=50,
+        description="Default number of top relevant chunks to retrieve per query",
+    )
+    RETRIEVAL_MIN_SCORE: float = Field(
+        default=0.0,
+        ge=-1.0,
+        le=1.0,
+        description="Minimum similarity score threshold for retrieved chunks",
     )
 
     model_config = SettingsConfigDict(

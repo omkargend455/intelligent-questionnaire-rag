@@ -32,4 +32,6 @@ coverage.xml
 # Generated files and uploaded documents
 uploads/
 outputs/
+vector_store/
+*.faiss
 *.log
