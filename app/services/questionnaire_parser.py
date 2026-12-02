@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from zipfile import BadZipFile
 
 import openpyxl
-from fastapi import HTTPException, UploadFile, status
+from fastapi import HTTPException, status
 from openpyxl.utils import column_index_from_string
 from openpyxl.utils.exceptions import InvalidFileException
 from openpyxl.worksheet.worksheet import Worksheet
@@ -17,6 +17,7 @@ from app.schemas.questionnaire import (
     QuestionnaireMetadata,
     QuestionnaireUploadResponse,
 )
+from app.services.file_validation import read_and_validate_upload
 
 logger = logging.getLogger("app.services.questionnaire_parser")
 
@@ -32,40 +33,7 @@ COMMON_QUESTION_SYNONYMS: set[str] = {
     "item description",
 }
 
-
-async def read_and_validate_upload(file: UploadFile, max_size_bytes: int) -> bytes:
-    """Read an uploaded file in chunks, validating extension and file size constraints."""
-    filename = file.filename or "unknown.xlsx"
-
-    if not filename.lower().endswith(".xlsx"):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid file format. Only '.xlsx' Excel workbooks are supported.",
-        )
-
-    contents = bytearray()
-    chunk_size = 64 * 1024  # 64 KB chunks
-    total_bytes = 0
-
-    while chunk := await file.read(chunk_size):
-        total_bytes += len(chunk)
-        if total_bytes > max_size_bytes:
-            raise HTTPException(
-                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-                detail=(
-                    f"Uploaded file exceeds maximum allowed size of "
-                    f"{max_size_bytes} bytes ({max_size_bytes // (1024 * 1024)} MB)."
-                ),
-            )
-        contents.extend(chunk)
-
-    if total_bytes == 0:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Uploaded file is empty (0 bytes).",
-        )
-
-    return bytes(contents)
+__all__ = ["parse_questionnaire_bytes", "read_and_validate_upload"]
 
 
 def _resolve_column_and_header_row(

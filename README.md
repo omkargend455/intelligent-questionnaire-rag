@@ -4,18 +4,17 @@ An enterprise-grade document intelligence system designed to ingest complex mult
 
 ---
 
-## Project Status: Phase 2 (Excel Questionnaire Ingestion)
+## Project Status: Phase 3 (PDF Document Ingestion & Text Extraction)
 
 > **Current Implementation State:**
-> This repository is currently in **Phase 2: Excel Questionnaire Ingestion**. It implements:
-> - A secure, in-memory Excel workbook ingestion endpoint (`POST /api/v1/questionnaires/upload`).
-> - Strict validation for file size limits, `.xlsx` format verification, and corrupted workbook rejection.
-> - Question extraction preserving original 1-based row numbers, worksheet names, and stable identifiers.
-> - Flexible column resolution (by header text, common synonyms, column letters, or 1-based indices).
-> - Zero permanent disk persistence and privacy-safe logging (no questionnaire content logged).
-> - 100% automated test coverage across happy paths and edge cases.
-> 
-> *Future phases will introduce PDF ingestion, semantic chunking, vector retrieval, and agentic RAG.*
+> This repository is currently in **Phase 3: PDF Document Ingestion and Text Extraction**. It implements:
+> - Excel questionnaire ingestion (`POST /api/v1/questionnaires/upload`) with row-number preservation and flexible column resolution.
+> - Multi-PDF document ingestion (`POST /api/v1/documents/upload`) using PyMuPDF with page-by-page text extraction and original 1-based page number preservation.
+> - Strict validation for file extensions, magic headers, zero-byte files, upload size limits, maximum page counts, corrupted files, and encrypted PDFs.
+> - Detection of image-only/scanned PDFs (`requires_ocr: true`) without fabricating text.
+> - Zero permanent disk persistence and privacy-safe logging (no document or questionnaire content logged).
+>
+> *Future phases will introduce OCR, semantic chunking, embeddings, vector retrieval, and agentic RAG.*
 
 ---
 
@@ -32,6 +31,7 @@ intelligent-questionnaire-rag/
 │   │   ├── __init__.py
 │   │   └── routes/
 │   │       ├── __init__.py          # Route exports
+│   │       ├── documents.py         # PDF upload endpoint (POST /api/v1/documents/upload)
 │   │       ├── health.py            # Health probe endpoint (GET /health)
 │   │       └── questionnaires.py    # Questionnaire upload endpoint (POST /api/v1/questionnaires/upload)
 │   ├── core/                        # System configuration and primitives
@@ -39,13 +39,17 @@ intelligent-questionnaire-rag/
 │   │   └── config.py                # Typed settings using Pydantic Settings
 │   ├── schemas/                     # Pydantic data schemas
 │   │   ├── __init__.py
+│   │   ├── document.py              # ExtractedPage & DocumentUploadResponse schemas
 │   │   ├── health.py                # Health response schema
 │   │   └── questionnaire.py         # ExtractedQuestion & QuestionnaireUploadResponse schemas
 │   └── services/                    # Domain and ingestion business logic
 │       ├── __init__.py
+│       ├── file_validation.py       # Shared upload size, extension, and filename sanitization
+│       ├── pdf_parser.py            # In-memory PyMuPDF parsing and page-level extraction
 │       └── questionnaire_parser.py  # In-memory Excel parsing, validation, and row extraction
 ├── tests/
 │   ├── __init__.py
+│   ├── test_documents.py            # PDF ingestion, validation, and page extraction tests
 │   ├── test_health.py               # Health & documentation endpoint tests
 │   └── test_questionnaires.py       # Excel ingestion, validation, and parsing unit tests
 ├── .env.example                     # Environment configuration template
@@ -107,6 +111,7 @@ Copy-Item .env.example .env
 Configurable ingestion variables:
 - `MAX_UPLOAD_SIZE_BYTES`: Maximum allowed upload size in bytes (default: `10485760` = 10 MB).
 - `DEFAULT_QUESTION_COLUMN`: Default question column header name to look for (default: `"Question"`).
+- `MAX_PDF_PAGES`: Maximum allowed page count per uploaded PDF document (default: `200`).
 
 ### 5. Run Static Analysis & Linter
 
@@ -148,6 +153,7 @@ Once running at `http://127.0.0.1:8000`:
 | :--- | :--- | :--- |
 | `GET` | `/health` | Service health status, environment, and version probe |
 | `POST` | `/api/v1/questionnaires/upload` | Upload, validate, and parse an Excel (`.xlsx`) questionnaire |
+| `POST` | `/api/v1/documents/upload` | Upload, validate, and extract page-level text from PDFs |
 | `GET` | `/docs` | Interactive Swagger UI API documentation |
 | `GET` | `/redoc` | Interactive ReDoc API documentation |
 | `GET` | `/openapi.json` | OpenAPI 3.1 machine-readable specification |
@@ -221,14 +227,76 @@ curl -X POST "http://127.0.0.1:8000/api/v1/questionnaires/upload?question_column
 
 ---
 
+## PDF Document Ingestion Endpoint (`POST /api/v1/documents/upload`)
+
+### Features & Security Rules
+- **Single or Multi-File Upload**: Accepts one or multiple `.pdf` files in a single `multipart/form-data` request under the `files` field.
+- **In-Memory Processing**: Uploaded PDFs are streamed in chunks and opened directly from memory via PyMuPDF (`pymupdf.open(stream=..., filetype="pdf")`). No files are saved permanently to disk, and PDF resources are closed in a guaranteed `finally` block.
+- **Strict Validation**:
+  - Rejects non-`.pdf` extensions and files missing the `%PDF-` magic header (`HTTP 400`).
+  - Rejects zero-byte uploads (`HTTP 400`).
+  - Enforces `MAX_UPLOAD_SIZE_BYTES` per file (`HTTP 413`).
+  - Enforces `MAX_PDF_PAGES` per document to prevent excessive processing (`HTTP 400`).
+  - Rejects corrupted/malformed PDFs and password-protected/encrypted PDFs with clear `HTTP 400` responses.
+  - Sanitizes uploaded filenames so directory components are never used as filesystem paths.
+- **Page-by-Page Text Extraction**: Preserves original 1-based page numbers and keeps each page's extracted text separate for future citation grounding.
+- **OCR Detection**: If a PDF has zero pages with extractable text (e.g., scanned/image-only PDF), it is flagged with `requires_ocr: true` and `status: "ocr_required"` without inventing text.
+- **Privacy Assurance**: Extracted document text is never logged; only sanitized metadata (`filename`, `document_id`, page counts, OCR flag) is logged.
+
+### Current Limitations
+- **OCR Not Implemented**: Scanned or image-only PDFs are detected and marked with `requires_ocr: true`, but optical character recognition (OCR) is not yet implemented in Phase 3.
+- **No Chunking or RAG Yet**: Text chunking, vector embeddings, semantic search, and LLM answer generation will be implemented in subsequent phases.
+
+### Example Request (`curl`)
+
+```bash
+curl -X POST "http://127.0.0.1:8000/api/v1/documents/upload" \
+  -H "accept: application/json" \
+  -H "Content-Type: multipart/form-data" \
+  -F "files=@security_policy.pdf" \
+  -F "files=@soc2_summary.pdf"
+```
+
+### Example Response (`HTTP 200 OK`)
+
+```json
+{
+  "total_documents": 1,
+  "documents": [
+    {
+      "metadata": {
+        "document_id": "doc_a1b2c3d4e5f6",
+        "filename": "security_policy.pdf",
+        "total_pages": 2,
+        "pages_with_text": 2,
+        "requires_ocr": false,
+        "status": "processed"
+      },
+      "pages": [
+        {
+          "page_number": 1,
+          "text": "Section 1: Access Control Policy..."
+        },
+        {
+          "page_number": 2,
+          "text": "Section 2: Encryption Standards..."
+        }
+      ]
+    }
+  ]
+}
+```
+
+---
+
 ## Roadmap & Planned Phases
 
 - [x] **Phase 1: Backend Foundation**
   - FastAPI scaffolding, typed settings, modular routing, health check, testing harness, and linter configuration.
 - [x] **Phase 2: Excel Questionnaire Ingestion**
   - Secure in-memory workbook ingestion, validation, row-number preservation, flexible column targeting, error handling, and test harness.
-- [ ] **Phase 3: Document Ingestion & Parsing Engine (PDFs)**
-  - Multi-document PDF text extraction, table layout preservation, metadata extraction, and document chunking.
+- [x] **Phase 3: PDF Document Ingestion & Text Extraction**
+  - Multi-PDF ingestion with PyMuPDF, page-level text extraction, original page-number preservation, security validation, and OCR-requirement flagging.
 - [ ] **Phase 4: Chunking, Indexing & Hybrid Vector Retrieval**
   - Vector embeddings generation, dense & keyword hybrid search, provenance mapping, and metadata filtering.
 - [ ] **Phase 5: Agentic RAG Reasoning & Citation Grounding**
