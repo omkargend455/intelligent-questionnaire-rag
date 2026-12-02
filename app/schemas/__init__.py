@@ -1,10 +1,16 @@
 """Pydantic data schemas and transfer models."""
 
+from app.schemas.chunking import ChunkMetadata, TextChunk
 from app.schemas.document import (
     DocumentMetadata,
     DocumentUploadResponse,
     ExtractedPage,
     ParsedDocument,
+)
+from app.schemas.embedding import (
+    EmbeddingBatchMetadata,
+    EmbeddingBatchResponse,
+    EmbeddingResult,
 )
 from app.schemas.health import HealthResponse
 from app.schemas.questionnaire import (
@@ -14,12 +20,17 @@ from app.schemas.questionnaire import (
 )
 
 __all__ = [
+    "ChunkMetadata",
     "DocumentMetadata",
     "DocumentUploadResponse",
+    "EmbeddingBatchMetadata",
+    "EmbeddingBatchResponse",
+    "EmbeddingResult",
     "ExtractedPage",
     "ExtractedQuestion",
     "HealthResponse",
     "ParsedDocument",
     "QuestionnaireMetadata",
     "QuestionnaireUploadResponse",
+    "TextChunk",
 ]

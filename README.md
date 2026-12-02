@@ -4,17 +4,17 @@ An enterprise-grade document intelligence system designed to ingest complex mult
 
 ---
 
-## Project Status: Phase 3 (PDF Document Ingestion & Text Extraction)
+## Project Status: Phase 4 (PDF Text Chunking & Embedding Generation)
 
 > **Current Implementation State:**
-> This repository is currently in **Phase 3: PDF Document Ingestion and Text Extraction**. It implements:
+> This repository is currently in **Phase 4: PDF Text Chunking and Embedding Generation**. It implements:
 > - Excel questionnaire ingestion (`POST /api/v1/questionnaires/upload`) with row-number preservation and flexible column resolution.
 > - Multi-PDF document ingestion (`POST /api/v1/documents/upload`) using PyMuPDF with page-by-page text extraction and original 1-based page number preservation.
-> - Strict validation for file extensions, magic headers, zero-byte files, upload size limits, maximum page counts, corrupted files, and encrypted PDFs.
-> - Detection of image-only/scanned PDFs (`requires_ocr: true`) without fabricating text.
-> - Zero permanent disk persistence and privacy-safe logging (no document or questionnaire content logged).
+> - Page-aware text chunking (`app/services/text_chunker.py`) powered by LangChain's `RecursiveCharacterTextSplitter` with configurable chunk size, overlap, and full citation provenance (`document_id`, `filename`, `page_number`, `chunk_index`).
+> - Provider-abstracted embedding generation (`app/services/embeddings.py`) using `HuggingFaceEmbeddings` (`sentence-transformers/all-MiniLM-L6-v2`, 384-dimensional vectors).
+> - Zero permanent disk persistence and privacy-safe logging (no document text or credentials logged).
 >
-> *Future phases will introduce OCR, semantic chunking, embeddings, vector retrieval, and agentic RAG.*
+> *Future phases will introduce FAISS vector indexing, semantic retrieval, and agentic RAG.*
 
 ---
 
@@ -39,17 +39,23 @@ intelligent-questionnaire-rag/
 │   │   └── config.py                # Typed settings using Pydantic Settings
 │   ├── schemas/                     # Pydantic data schemas
 │   │   ├── __init__.py
+│   │   ├── chunking.py              # TextChunk & ChunkMetadata schemas
 │   │   ├── document.py              # ExtractedPage & DocumentUploadResponse schemas
+│   │   ├── embedding.py             # EmbeddingResult & EmbeddingBatchResponse schemas
 │   │   ├── health.py                # Health response schema
 │   │   └── questionnaire.py         # ExtractedQuestion & QuestionnaireUploadResponse schemas
 │   └── services/                    # Domain and ingestion business logic
 │       ├── __init__.py
+│       ├── embeddings.py            # EmbeddingProvider abstraction & HuggingFaceEmbeddingProvider
 │       ├── file_validation.py       # Shared upload size, extension, and filename sanitization
 │       ├── pdf_parser.py            # In-memory PyMuPDF parsing and page-level extraction
-│       └── questionnaire_parser.py  # In-memory Excel parsing, validation, and row extraction
+│       ├── questionnaire_parser.py  # In-memory Excel parsing, validation, and row extraction
+│       └── text_chunker.py          # Page-aware LangChain RecursiveCharacterTextSplitter chunker
 ├── tests/
 │   ├── __init__.py
+│   ├── test_chunker.py              # Text chunking & config validation tests
 │   ├── test_documents.py            # PDF ingestion, validation, and page extraction tests
+│   ├── test_embeddings.py           # Mocked HuggingFace embedding & error handling tests
 │   ├── test_health.py               # Health & documentation endpoint tests
 │   └── test_questionnaires.py       # Excel ingestion, validation, and parsing unit tests
 ├── .env.example                     # Environment configuration template
@@ -244,8 +250,8 @@ curl -X POST "http://127.0.0.1:8000/api/v1/questionnaires/upload?question_column
 - **Privacy Assurance**: Extracted document text is never logged; only sanitized metadata (`filename`, `document_id`, page counts, OCR flag) is logged.
 
 ### Current Limitations
-- **OCR Not Implemented**: Scanned or image-only PDFs are detected and marked with `requires_ocr: true`, but optical character recognition (OCR) is not yet implemented in Phase 3.
-- **No Chunking or RAG Yet**: Text chunking, vector embeddings, semantic search, and LLM answer generation will be implemented in subsequent phases.
+- **OCR Not Implemented**: Scanned or image-only PDFs are detected and marked with `requires_ocr: true`, but optical character recognition (OCR) is not yet implemented.
+- **No Vector Storage or RAG Yet**: Vector indexing (Amazon OpenSearch Serverless), semantic retrieval, and LLM answer generation will be implemented in subsequent phases.
 
 ### Example Request (`curl`)
 
@@ -289,6 +295,28 @@ curl -X POST "http://127.0.0.1:8000/api/v1/documents/upload" \
 
 ---
 
+## Text Chunking & Embedding Generation (Phase 4)
+
+### What Is Text Chunking & Why Overlap Matters
+- **Chunking**: Large PDF pages are split into smaller, bounded text segments using LangChain's `RecursiveCharacterTextSplitter` (`CHUNK_SIZE`, default `1000` characters) so embedding models can encode focused concepts without exceeding token limits or diluting semantic meaning.
+- **Page-Boundary Preservation**: Chunking runs per page and never merges text across page boundaries. Every `TextChunk` retains its `chunk_id`, `document_id`, `filename`, 1-based `page_number`, `chunk_index`, and character offsets (`start_char`, `end_char`) for accurate downstream citations.
+- **Chunk Overlap**: Consecutive chunks on the same page share an overlap window (`CHUNK_OVERLAP`, default `200` characters). Overlap prevents sentences or key compliance clauses near a split boundary from losing context.
+
+### What Are Embeddings & How HuggingFace Sentence Transformers Work
+- **Embeddings**: Dense 384-dimensional floating-point vectors that capture the semantic meaning of a text chunk, enabling similarity search between questionnaire questions and source evidence.
+- **HuggingFace Provider**: `HuggingFaceEmbeddingProvider` (implementing `EmbeddingProvider`) wraps `HuggingFaceEmbeddings` from `langchain-huggingface` using `sentence-transformers/all-MiniLM-L6-v2` by default.
+- **Local & Cost-Free**: Runs locally on `cpu` (or `cuda`) without requiring paid APIs or cloud credentials. Unit tests mock `HuggingFaceEmbeddings` so tests run quickly and deterministically without downloading model weights.
+
+### Phase 4 Configuration Variables
+Add or override these in `.env` (validated by Pydantic Settings; `CHUNK_OVERLAP` must be strictly less than `CHUNK_SIZE`):
+- `CHUNK_SIZE`: Maximum characters per chunk (default: `1000`, minimum: `50`).
+- `CHUNK_OVERLAP`: Overlapping characters between consecutive chunks (default: `200`, minimum: `0`).
+- `EMBEDDING_MODEL_NAME`: HuggingFace embedding model name (default: `"sentence-transformers/all-MiniLM-L6-v2"`).
+- `EMBEDDING_DEVICE`: Compute device for inference (default: `"cpu"`).
+- `EMBEDDING_BATCH_SIZE`: Chunks processed per embedding batch (default: `16`).
+
+---
+
 ## Roadmap & Planned Phases
 
 - [x] **Phase 1: Backend Foundation**
@@ -297,8 +325,10 @@ curl -X POST "http://127.0.0.1:8000/api/v1/documents/upload" \
   - Secure in-memory workbook ingestion, validation, row-number preservation, flexible column targeting, error handling, and test harness.
 - [x] **Phase 3: PDF Document Ingestion & Text Extraction**
   - Multi-PDF ingestion with PyMuPDF, page-level text extraction, original page-number preservation, security validation, and OCR-requirement flagging.
-- [ ] **Phase 4: Chunking, Indexing & Hybrid Vector Retrieval**
-  - Vector embeddings generation, dense & keyword hybrid search, provenance mapping, and metadata filtering.
+- [x] **Phase 4: PDF Text Chunking & Embedding Generation**
+  - Page-aware text chunking with LangChain `RecursiveCharacterTextSplitter`, provenance preservation, `EmbeddingProvider` abstraction, and `HuggingFaceEmbeddings` (`sentence-transformers/all-MiniLM-L6-v2`).
+- [ ] **Phase 5: Vector Storage & Hybrid Retrieval**
+  - Indexing embeddings into FAISS, semantic similarity search, and metadata filtering.
 - [ ] **Phase 5: Agentic RAG Reasoning & Citation Grounding**
   - Multi-step retrieval agent, question-evidence matching, confidence scoring, and strict citation grounding.
 - [ ] **Phase 6: Questionnaire Prepopulation & Excel Export**

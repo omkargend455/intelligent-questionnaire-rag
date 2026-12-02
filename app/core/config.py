@@ -2,6 +2,7 @@
 
 from functools import lru_cache
 
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -9,7 +10,7 @@ class Settings(BaseSettings):
     """Application runtime settings and environment configuration."""
 
     PROJECT_NAME: str = "Intelligent Questionnaire Prepopulation API"
-    VERSION: str = "0.3.0"
+    VERSION: str = "0.4.0"
     DESCRIPTION: str = (
         "Enterprise document intelligence backend for automated questionnaire prepopulation "
         "using Agentic RAG and LLMs."
@@ -25,12 +26,48 @@ class Settings(BaseSettings):
     DEFAULT_QUESTION_COLUMN: str = "Question"
     MAX_PDF_PAGES: int = 200
 
+    # Text Chunking Configuration
+    CHUNK_SIZE: int = Field(default=1000, ge=50, description="Maximum characters per text chunk")
+    CHUNK_OVERLAP: int = Field(
+        default=200,
+        ge=0,
+        description="Number of overlapping characters between consecutive chunks",
+    )
+
+    # Embedding Configuration (HuggingFace Sentence Transformers)
+    EMBEDDING_MODEL_NAME: str = Field(
+        default="sentence-transformers/all-MiniLM-L6-v2",
+        min_length=1,
+        description="HuggingFace sentence-transformers embedding model name",
+    )
+    EMBEDDING_DEVICE: str = Field(
+        default="cpu",
+        min_length=1,
+        description="Compute device for HuggingFace embeddings (e.g., 'cpu', 'cuda')",
+    )
+    EMBEDDING_BATCH_SIZE: int = Field(
+        default=16,
+        ge=1,
+        le=256,
+        description="Number of chunks processed per embedding batch",
+    )
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
         case_sensitive=True,
         extra="ignore",
     )
+
+    @model_validator(mode="after")
+    def validate_chunking_settings(self) -> "Settings":
+        """Ensure chunk overlap is strictly smaller than chunk size."""
+        if self.CHUNK_OVERLAP >= self.CHUNK_SIZE:
+            raise ValueError(
+                f"CHUNK_OVERLAP ({self.CHUNK_OVERLAP}) must be strictly smaller than "
+                f"CHUNK_SIZE ({self.CHUNK_SIZE})."
+            )
+        return self
 
 
 @lru_cache
