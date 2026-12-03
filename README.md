@@ -4,17 +4,18 @@ An enterprise-grade document intelligence system designed to ingest complex mult
 
 ---
 
-## Project Status: Phase 5 (FAISS Vector Database & Semantic Retrieval)
+## Project Status: Phase 6 (Evidence-Grounded LLM Answer Generation with Google Gemini)
 
 > **Current Implementation State:**
-> This repository is currently in **Phase 5: FAISS Vector Database and Semantic Retrieval**. It implements:
+> This repository is currently in **Phase 6: Evidence-Grounded LLM Answer Generation with Google Gemini**. It implements:
 > - Excel questionnaire ingestion (`POST /api/v1/questionnaires/upload`) with row-number preservation and flexible column resolution.
 > - Multi-PDF document ingestion (`POST /api/v1/documents/upload`) using PyMuPDF with page-by-page text extraction and original 1-based page number preservation.
 > - Page-aware text chunking (`app/services/text_chunker.py`) powered by LangChain's `RecursiveCharacterTextSplitter`.
 > - Local embedding generation (`app/services/embeddings.py`) using `HuggingFaceEmbeddings` (`sentence-transformers/all-MiniLM-L6-v2`, 384-dimensional vectors).
-> - Local FAISS vector storage (`app/services/vector_store.py`) and semantic retrieval (`app/services/retriever.py`) with persistence, duplicate chunk prevention, top-K ranking, similarity scores, and source citations.
+> - Local FAISS vector storage (`app/services/vector_store.py`) and semantic retrieval (`app/services/retriever.py`).
+> - Evidence-grounded answer generation (`POST /api/v1/answers/generate`) powered by Google Gemini (`gemini-3.5-flash-lite` via `google-genai`), strict abstention rules, and backend-resolved citations.
 >
-> *Future phases will introduce Agentic RAG answer generation and Excel workbook prepopulation.*
+> *Future phases will introduce Excel workbook prepopulation and containerization.*
 
 ---
 
@@ -31,6 +32,7 @@ intelligent-questionnaire-rag/
 │   │   ├── __init__.py
 │   │   └── routes/
 │   │       ├── __init__.py          # Route exports
+│   │       ├── answers.py           # Answer generation endpoint (POST /api/v1/answers/generate)
 │   │       ├── documents.py         # PDF upload endpoint (POST /api/v1/documents/upload)
 │   │       ├── health.py            # Health probe endpoint (GET /health)
 │   │       └── questionnaires.py    # Questionnaire upload endpoint (POST /api/v1/questionnaires/upload)
@@ -39,6 +41,7 @@ intelligent-questionnaire-rag/
 │   │   └── config.py                # Typed settings using Pydantic Settings
 │   ├── schemas/                     # Pydantic data schemas
 │   │   ├── __init__.py
+│   │   ├── answer.py                # AnswerGenerationRequest & AnswerGenerationResponse schemas
 │   │   ├── chunking.py              # TextChunk & ChunkMetadata schemas
 │   │   ├── document.py              # ExtractedPage & DocumentUploadResponse schemas
 │   │   ├── embedding.py             # EmbeddingResult & EmbeddingBatchResponse schemas
@@ -47,8 +50,10 @@ intelligent-questionnaire-rag/
 │   │   └── retrieval.py             # RetrievedChunk, SourceCitation & QuestionRetrievalResult schemas
 │   └── services/                    # Domain and ingestion business logic
 │       ├── __init__.py
+│       ├── answer_generator.py      # Evidence-grounded answer generation & citation resolution
 │       ├── embeddings.py            # EmbeddingProvider abstraction & HuggingFaceEmbeddingProvider
 │       ├── file_validation.py       # Shared upload size, extension, and filename sanitization
+│       ├── llm_provider.py          # LLMProvider abstraction & GeminiLLMProvider (google-genai)
 │       ├── pdf_parser.py            # In-memory PyMuPDF parsing and page-level extraction
 │       ├── questionnaire_parser.py  # In-memory Excel parsing, validation, and row extraction
 │       ├── retriever.py             # SemanticRetriever connecting embeddings, FAISS & questions
@@ -56,6 +61,7 @@ intelligent-questionnaire-rag/
 │       └── vector_store.py          # Local FAISS IndexFlatIP store with persistence & dedup
 ├── tests/
 │   ├── __init__.py
+│   ├── test_answers.py              # Mocked Gemini answer generation & endpoint tests
 │   ├── test_chunker.py              # Text chunking & config validation tests
 │   ├── test_documents.py            # PDF ingestion, validation, and page extraction tests
 │   ├── test_embeddings.py           # Mocked HuggingFace embedding & error handling tests
@@ -340,6 +346,62 @@ Add or override these in `.env`:
 
 ---
 
+## Evidence-Grounded Answer Generation with Google Gemini (Phase 6)
+
+### Gemini API Key & Model Configuration
+Create a `.env` file in the project root (`Copy-Item .env.example .env`) and configure:
+- `GEMINI_API_KEY`: Your Google Gemini API key (kept strictly in `.env`, which is excluded by `.gitignore`).
+- `GEMINI_MODEL_NAME`: Gemini model ID (default: `"gemini-3.5-flash-lite"`).
+- `GEMINI_THINKING_LEVEL`: Thinking level for `gemini-3.5-flash-lite` (`"LOW"`, `"MEDIUM"`, or `"HIGH"`, default: `"MEDIUM"`).
+- `GEMINI_TIMEOUT_SECONDS`: Request timeout in seconds (default: `60.0`).
+
+### Answer-Generation Workflow & Grounding Guarantees
+1. `POST /api/v1/answers/generate` receives a questionnaire question (and optional `question_id`, `top_k`, `min_score`, `document_ids`).
+2. `SemanticRetriever` queries the persisted FAISS index to retrieve the top-K relevant PDF chunks.
+3. `AnswerGenerator` sends the question and retrieved chunks to `GeminiLLMProvider` (`google-genai` SDK) with a strict system prompt requiring structured JSON output (`LLMAnswerPayload`).
+4. **Backend Citation Resolution**: The backend validates every `referenced_chunk_ids` entry against the supplied chunks. Any fabricated or unsupplied chunk ID causes the response to be rejected as `insufficient_evidence` with `citations: []`. Filenames and page numbers are always resolved from original FAISS chunk metadata, never from LLM text.
+5. **Error & Insufficient-Evidence Behavior**: When no chunks are retrieved, evidence is insufficient, or Gemini fails (missing/invalid API key, rate limit, timeout, network error, malformed JSON), the service returns a consistent `AnswerGenerationResponse` with `status="insufficient_evidence"`, `evidence_sufficiency="none"`, `citations=[]`, and a sanitized `error` message.
+
+### Example Request (`curl`)
+
+```bash
+curl -X POST "http://127.0.0.1:8000/api/v1/answers/generate" \
+  -H "accept: application/json" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "question_id": "q_row_2",
+    "question_text": "Do you enforce multi-factor authentication (MFA) for administrative access?",
+    "top_k": 5
+  }'
+```
+
+### Example Response (`HTTP 200 OK`)
+
+```json
+{
+  "question_id": "q_row_2",
+  "question_text": "Do you enforce multi-factor authentication (MFA) for administrative access?",
+  "answer": "Yes, administrative access requires hardware-backed multi-factor authentication (MFA).",
+  "status": "answered",
+  "evidence_sufficiency": "strong",
+  "citations": [
+    {
+      "chunk_id": "doc_a1b2c3d4e5f6_p4_c0",
+      "document_id": "doc_a1b2c3d4e5f6",
+      "filename": "security_policy.pdf",
+      "page_number": 4,
+      "similarity_score": 0.9124
+    }
+  ],
+  "evidence_explanation": "Chunk doc_a1b2c3d4e5f6_p4_c0 explicitly states hardware-backed MFA is required for administrative logins.",
+  "retrieved_chunk_count": 5,
+  "model_name": "gemini-3.5-flash-lite",
+  "error": null
+}
+```
+
+---
+
 ## Roadmap & Planned Phases
 
 - [x] **Phase 1: Backend Foundation**
@@ -352,8 +414,8 @@ Add or override these in `.env`:
   - Page-aware text chunking with LangChain `RecursiveCharacterTextSplitter`, provenance preservation, `EmbeddingProvider` abstraction, and `HuggingFaceEmbeddings` (`sentence-transformers/all-MiniLM-L6-v2`).
 - [x] **Phase 5: FAISS Vector Database & Semantic Retrieval**
   - Local FAISS `IndexFlatIP` persistence, duplicate chunk prevention, multi-PDF indexing, and top-K semantic retrieval with similarity scores and source citations.
-- [ ] **Phase 6: Agentic RAG Reasoning & Citation Grounding**
-  - Multi-step retrieval agent, question-evidence matching, confidence scoring, and strict citation grounding.
+- [x] **Phase 6: Evidence-Grounded LLM Answer Generation (Google Gemini)**
+  - `google-genai` SDK integration (`gemini-3.5-flash-lite`), structured JSON validation, strict abstention rules, backend citation resolution, and `POST /api/v1/answers/generate`.
 - [ ] **Phase 7: Questionnaire Prepopulation & Excel Export**
   - Writing grounded answers and citations back into original Excel template formats while preserving styles and formatting.
 - [ ] **Phase 8: Cloud-Native Architecture & Containerization**

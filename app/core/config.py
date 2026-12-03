@@ -1,8 +1,9 @@
 """Application configuration module using Pydantic Settings."""
 
 from functools import lru_cache
+from typing import Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -10,7 +11,7 @@ class Settings(BaseSettings):
     """Application runtime settings and environment configuration."""
 
     PROJECT_NAME: str = "Intelligent Questionnaire Prepopulation API"
-    VERSION: str = "0.5.0"
+    VERSION: str = "0.6.0"
     DESCRIPTION: str = (
         "Enterprise document intelligence backend for automated questionnaire prepopulation "
         "using Agentic RAG and LLMs."
@@ -70,6 +71,35 @@ class Settings(BaseSettings):
         le=1.0,
         description="Minimum similarity score threshold for retrieved chunks",
     )
+
+    # Google Gemini LLM Configuration
+    GEMINI_API_KEY: str = Field(
+        default="",
+        description="Google Gemini API key (loaded from environment or .env)",
+    )
+    GEMINI_MODEL_NAME: str = Field(
+        default="gemini-3.5-flash-lite",
+        min_length=1,
+        description="Google Gemini model ID for answer generation",
+    )
+    GEMINI_THINKING_LEVEL: Literal["LOW", "MEDIUM", "HIGH"] = Field(
+        default="MEDIUM",
+        description="Thinking level for Gemini 3.5 Flash-Lite (LOW, MEDIUM, HIGH)",
+    )
+    GEMINI_TIMEOUT_SECONDS: float = Field(
+        default=60.0,
+        gt=0.0,
+        le=300.0,
+        description="Request timeout in seconds for Google Gemini API calls",
+    )
+
+    @field_validator("GEMINI_THINKING_LEVEL", mode="before")
+    @classmethod
+    def normalize_thinking_level(cls, value: str) -> str:
+        """Normalize thinking level strings to uppercase before Literal validation."""
+        if isinstance(value, str):
+            return value.strip().upper()
+        return value
 
     model_config = SettingsConfigDict(
         env_file=".env",

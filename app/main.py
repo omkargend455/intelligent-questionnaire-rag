@@ -8,7 +8,12 @@ from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api.routes import documents_router, health_router, questionnaires_router
+from app.api.routes import (
+    answers_router,
+    documents_router,
+    health_router,
+    questionnaires_router,
+)
 from app.core.config import settings
 
 logger = logging.getLogger("app")
@@ -61,6 +66,7 @@ def create_application() -> FastAPI:
     application.include_router(health_router)
     application.include_router(questionnaires_router, prefix=settings.API_V1_STR)
     application.include_router(documents_router, prefix=settings.API_V1_STR)
+    application.include_router(answers_router, prefix=settings.API_V1_STR)
 
     return application
 
