@@ -4,18 +4,18 @@ An enterprise-grade document intelligence system designed to ingest complex mult
 
 ---
 
-## Project Status: Phase 6 (Evidence-Grounded LLM Answer Generation with Google Gemini)
+## Project Status: Phase 7 (Excel Questionnaire Population)
 
 > **Current Implementation State:**
-> This repository is currently in **Phase 6: Evidence-Grounded LLM Answer Generation with Google Gemini**. It implements:
-> - Excel questionnaire ingestion (`POST /api/v1/questionnaires/upload`) with row-number preservation and flexible column resolution.
+> This repository is currently in **Phase 7: Excel Questionnaire Population**. It implements:
+> - Excel questionnaire ingestion (`POST /api/v1/questionnaires/upload`) and automated Excel population (`POST /api/v1/questionnaires/populate`) returning a completed `.xlsx` download.
 > - Multi-PDF document ingestion (`POST /api/v1/documents/upload`) using PyMuPDF with page-by-page text extraction and original 1-based page number preservation.
 > - Page-aware text chunking (`app/services/text_chunker.py`) powered by LangChain's `RecursiveCharacterTextSplitter`.
 > - Local embedding generation (`app/services/embeddings.py`) using `HuggingFaceEmbeddings` (`sentence-transformers/all-MiniLM-L6-v2`, 384-dimensional vectors).
 > - Local FAISS vector storage (`app/services/vector_store.py`) and semantic retrieval (`app/services/retriever.py`).
 > - Evidence-grounded answer generation (`POST /api/v1/answers/generate`) powered by Google Gemini (`gemini-3.5-flash-lite` via `google-genai`), strict abstention rules, and backend-resolved citations.
 >
-> *Future phases will introduce Excel workbook prepopulation and containerization.*
+> *Future phases will introduce containerization and cloud-native deployment.*
 
 ---
 
@@ -35,7 +35,7 @@ intelligent-questionnaire-rag/
 │   │       ├── answers.py           # Answer generation endpoint (POST /api/v1/answers/generate)
 │   │       ├── documents.py         # PDF upload endpoint (POST /api/v1/documents/upload)
 │   │       ├── health.py            # Health probe endpoint (GET /health)
-│   │       └── questionnaires.py    # Questionnaire upload endpoint (POST /api/v1/questionnaires/upload)
+│   │       └── questionnaires.py    # Questionnaire upload & populate endpoints (/upload, /populate)
 │   ├── core/                        # System configuration and primitives
 │   │   ├── __init__.py
 │   │   └── config.py                # Typed settings using Pydantic Settings
@@ -52,6 +52,7 @@ intelligent-questionnaire-rag/
 │       ├── __init__.py
 │       ├── answer_generator.py      # Evidence-grounded answer generation & citation resolution
 │       ├── embeddings.py            # EmbeddingProvider abstraction & HuggingFaceEmbeddingProvider
+│       ├── excel_populator.py       # In-memory Excel workbook population & formatting preservation
 │       ├── file_validation.py       # Shared upload size, extension, and filename sanitization
 │       ├── llm_provider.py          # LLMProvider abstraction & GeminiLLMProvider (google-genai)
 │       ├── pdf_parser.py            # In-memory PyMuPDF parsing and page-level extraction
@@ -65,6 +66,7 @@ intelligent-questionnaire-rag/
 │   ├── test_chunker.py              # Text chunking & config validation tests
 │   ├── test_documents.py            # PDF ingestion, validation, and page extraction tests
 │   ├── test_embeddings.py           # Mocked HuggingFace embedding & error handling tests
+│   ├── test_excel_population.py     # Excel population, row mapping & download endpoint tests
 │   ├── test_health.py               # Health & documentation endpoint tests
 │   ├── test_questionnaires.py       # Excel ingestion, validation, and parsing unit tests
 │   └── test_retrieval.py            # FAISS indexing, persistence, and retrieval unit tests
@@ -402,6 +404,32 @@ curl -X POST "http://127.0.0.1:8000/api/v1/answers/generate" \
 
 ---
 
+## Excel Questionnaire Population (Phase 7)
+
+### Endpoint: `POST /api/v1/questionnaires/populate`
+Accepts an `.xlsx` questionnaire, extracts questions, retrieves top-K PDF chunks from the persisted FAISS index, generates evidence-grounded answers with Gemini (`gemini-3.5-flash-lite`), and returns a **new** completed `.xlsx` file (`<original_stem>_populated.xlsx`) as an in-memory download without modifying the original workbook.
+
+### Populated Columns & Workbook Preservation
+- **Preserves Original Structure**: Keeps all worksheets, existing formulas, merged cells, custom column widths, and original question text untouched.
+- **Target Columns**:
+  - `Answer`: Reuses an existing `"Answer"`/`"Response"` column (or `answer_column` override) if present, or appends one.
+  - `Answer Status`: `answered`, `partially_answered`, or `insufficient_evidence`.
+  - `Evidence Sufficiency`: `strong`, `partial`, or `none`.
+  - `Source Citations`: Deduplicated `filename (p. N)` list resolved strictly from FAISS metadata (`None` when insufficient).
+  - `Evidence Notes`: Concise explanation of supporting evidence, missing details, or sanitized error note.
+
+### Complete End-to-End Workflow (PowerShell)
+1. Ensure `.env` has `GEMINI_API_KEY` set and `vector_store/` is populated with indexed PDFs.
+2. Start the server: `uvicorn app.main:app --reload`
+3. Upload & populate a questionnaire and save the returned workbook:
+   ```powershell
+   curl.exe -X POST "http://127.0.0.1:8000/api/v1/questionnaires/populate" `
+     -F "file=@sample_questionnaire.xlsx" `
+     --output "sample_questionnaire_populated.xlsx"
+   ```
+
+---
+
 ## Roadmap & Planned Phases
 
 - [x] **Phase 1: Backend Foundation**
@@ -416,7 +444,7 @@ curl -X POST "http://127.0.0.1:8000/api/v1/answers/generate" \
   - Local FAISS `IndexFlatIP` persistence, duplicate chunk prevention, multi-PDF indexing, and top-K semantic retrieval with similarity scores and source citations.
 - [x] **Phase 6: Evidence-Grounded LLM Answer Generation (Google Gemini)**
   - `google-genai` SDK integration (`gemini-3.5-flash-lite`), structured JSON validation, strict abstention rules, backend citation resolution, and `POST /api/v1/answers/generate`.
-- [ ] **Phase 7: Questionnaire Prepopulation & Excel Export**
-  - Writing grounded answers and citations back into original Excel template formats while preserving styles and formatting.
+- [x] **Phase 7: Questionnaire Prepopulation & Excel Export**
+  - Writing grounded answers, status, sufficiency, and citations into a downloadable `.xlsx` copy via `POST /api/v1/questionnaires/populate` while preserving styles, widths, and merged cells.
 - [ ] **Phase 8: Cloud-Native Architecture & Containerization**
   - Docker containerization, asynchronous worker queues, and enterprise security hardening.

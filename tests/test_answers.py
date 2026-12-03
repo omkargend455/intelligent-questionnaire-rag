@@ -3,7 +3,7 @@
 import json
 from collections.abc import Generator
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import httpx
 import pytest
@@ -396,3 +396,105 @@ def test_answers_generate_endpoint_uninitialized_vector_store(
 
     assert response.status_code == status.HTTP_400_BAD_REQUEST
     assert "Vector store is not initialized" in response.json()["detail"]
+
+
+def test_gemini_retry_succeeds_after_transient_503_and_429() -> None:
+    """Verify transient 503 and 429 errors are retried with exponential backoff and succeed."""
+    chunk = _make_retrieved_chunk(
+        chunk_id="doc_sec_p10_c0",
+        filename="Security_Policy_Expanded.pdf",
+        page_number=10,
+        chunk_text="Yes. MFA is mandatory for all interactive administrative access.",
+    )
+    success_response = SimpleNamespace(
+        text=json.dumps(
+            {
+                "answer": "Yes, MFA is mandatory for all interactive administrative access.",
+                "status": "answered",
+                "evidence_sufficiency": "strong",
+                "referenced_chunk_ids": ["doc_sec_p10_c0"],
+                "evidence_explanation": "Confirmed on page 10.",
+            }
+        )
+    )
+
+    mock_client = MagicMock()
+    mock_client.models.generate_content.side_effect = [
+        _make_api_error(503, "Service unavailable"),
+        _make_api_error(429, "Rate limit"),
+        success_response,
+    ]
+
+    provider = GeminiLLMProvider(
+        api_key="test-key",
+        model_name="gemini-3.5-flash-lite",
+        max_retries=2,
+        retry_base_delay=1.0,
+        client=mock_client,
+    )
+
+    with patch("app.services.llm_provider.time.sleep") as mock_sleep:
+        result = AnswerGenerator(provider).generate_answer(
+            question_text="Do you enforce MFA for administrative access?",
+            retrieved_chunks=[chunk],
+            question_id="q_row_2",
+        )
+
+    assert result.status == "answered"
+    assert result.evidence_sufficiency == "strong"
+    assert len(result.citations) == 1
+    assert result.citations[0].page_number == 10
+    assert mock_client.models.generate_content.call_count == 3
+    assert [call.args[0] for call in mock_sleep.call_args_list] == [1.0, 2.0]
+
+
+def test_gemini_retry_exhaustion_marks_insufficient_evidence() -> None:
+    """Verify persistent 503 exhausts retries and returns abstention without fabricated answer."""
+    chunk = _make_retrieved_chunk()
+    mock_client = MagicMock()
+    mock_client.models.generate_content.side_effect = _make_api_error(503, "Overloaded")
+
+    provider = GeminiLLMProvider(
+        api_key="test-key",
+        model_name="gemini-3.5-flash-lite",
+        max_retries=2,
+        retry_base_delay=0.5,
+        client=mock_client,
+    )
+
+    with patch("app.services.llm_provider.time.sleep") as mock_sleep:
+        result = AnswerGenerator(provider).generate_answer(
+            question_text="Do you enforce MFA for administrative access?",
+            retrieved_chunks=[chunk],
+            question_id="q_row_2",
+        )
+
+    assert result.status == "insufficient_evidence"
+    assert result.evidence_sufficiency == "none"
+    assert result.citations == []
+    assert "Unable to generate" in result.answer
+    assert "status 503" in (result.error or "")
+    assert mock_client.models.generate_content.call_count == 3
+    assert [call.args[0] for call in mock_sleep.call_args_list] == [0.5, 1.0]
+
+
+@pytest.mark.parametrize("status_code", [400, 401, 403, 404])
+def test_gemini_permanent_errors_not_retried(status_code: int) -> None:
+    """Verify permanent client/auth errors fail immediately without retrying."""
+    mock_client = MagicMock()
+    mock_client.models.generate_content.side_effect = _make_api_error(status_code, "Permanent")
+
+    provider = GeminiLLMProvider(
+        api_key="test-key",
+        model_name="gemini-3.5-flash-lite",
+        max_retries=2,
+        retry_base_delay=1.0,
+        client=mock_client,
+    )
+
+    with patch("app.services.llm_provider.time.sleep") as mock_sleep:
+        with pytest.raises(LLMProviderError):
+            provider.generate_structured("sys", "user", LLMAnswerPayload)
+
+    assert mock_client.models.generate_content.call_count == 1
+    mock_sleep.assert_not_called()

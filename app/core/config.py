@@ -11,7 +11,7 @@ class Settings(BaseSettings):
     """Application runtime settings and environment configuration."""
 
     PROJECT_NAME: str = "Intelligent Questionnaire Prepopulation API"
-    VERSION: str = "0.6.0"
+    VERSION: str = "0.7.0"
     DESCRIPTION: str = (
         "Enterprise document intelligence backend for automated questionnaire prepopulation "
         "using Agentic RAG and LLMs."
@@ -91,6 +91,18 @@ class Settings(BaseSettings):
         gt=0.0,
         le=300.0,
         description="Request timeout in seconds for Google Gemini API calls",
+    )
+    GEMINI_MAX_RETRIES: int = Field(
+        default=2,
+        ge=0,
+        le=5,
+        description="Maximum number of retries for transient Gemini 429/503 errors",
+    )
+    GEMINI_RETRY_BASE_DELAY_SECONDS: float = Field(
+        default=1.0,
+        ge=0.0,
+        le=10.0,
+        description="Base delay in seconds for exponential backoff on transient Gemini errors",
     )
 
     @field_validator("GEMINI_THINKING_LEVEL", mode="before")

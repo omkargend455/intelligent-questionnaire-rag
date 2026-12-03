@@ -2,6 +2,7 @@
 
 import json
 import logging
+import time
 from abc import ABC, abstractmethod
 from typing import Any, TypeVar
 
@@ -15,6 +16,7 @@ from app.core.config import settings
 logger = logging.getLogger("app.services.llm_provider")
 
 SchemaT = TypeVar("SchemaT", bound=BaseModel)
+TRANSIENT_HTTP_STATUS_CODES: frozenset[int] = frozenset({429, 503})
 
 
 class LLMProviderError(Exception):
@@ -50,6 +52,8 @@ class GeminiLLMProvider(LLMProvider):
         model_name: str | None = None,
         thinking_level: str | None = None,
         timeout_seconds: float | None = None,
+        max_retries: int | None = None,
+        retry_base_delay: float | None = None,
         client: Any | None = None,
     ) -> None:
         self._api_key = api_key if api_key is not None else settings.GEMINI_API_KEY
@@ -57,6 +61,12 @@ class GeminiLLMProvider(LLMProvider):
         self.thinking_level = (thinking_level or settings.GEMINI_THINKING_LEVEL).strip().upper()
         self.timeout_seconds = (
             timeout_seconds if timeout_seconds is not None else settings.GEMINI_TIMEOUT_SECONDS
+        )
+        self.max_retries = max_retries if max_retries is not None else settings.GEMINI_MAX_RETRIES
+        self.retry_base_delay = (
+            retry_base_delay
+            if retry_base_delay is not None
+            else settings.GEMINI_RETRY_BASE_DELAY_SECONDS
         )
         self._client = client
 
@@ -116,6 +126,40 @@ class GeminiLLMProvider(LLMProvider):
             error_code="api_error",
         )
 
+    def _invoke_with_retry(
+        self,
+        client: Any,
+        user_prompt: str,
+        config: types.GenerateContentConfig,
+    ) -> Any:
+        """Invoke generate_content with limited exponential backoff for transient 429/503 errors."""
+        total_attempts = max(1, self.max_retries + 1)
+
+        for attempt in range(total_attempts):
+            try:
+                return client.models.generate_content(
+                    model=self.model_name,
+                    contents=user_prompt,
+                    config=config,
+                )
+            except errors.APIError as exc:
+                code = getattr(exc, "code", None)
+                if code in TRANSIENT_HTTP_STATUS_CODES and attempt < total_attempts - 1:
+                    delay = self.retry_base_delay * (2**attempt)
+                    logger.warning(
+                        "Transient Gemini APIError (status=%s, model=%s). "
+                        "Retrying attempt %d/%d in %.2fs.",
+                        code,
+                        self.model_name,
+                        attempt + 2,
+                        total_attempts,
+                        delay,
+                    )
+                    if delay > 0:
+                        time.sleep(delay)
+                    continue
+                raise
+
     def generate_structured(
         self,
         system_prompt: str,
@@ -127,9 +171,9 @@ class GeminiLLMProvider(LLMProvider):
         config = self._build_config(system_prompt=system_prompt, response_schema=response_schema)
 
         try:
-            response = client.models.generate_content(
-                model=self.model_name,
-                contents=user_prompt,
+            response = self._invoke_with_retry(
+                client=client,
+                user_prompt=user_prompt,
                 config=config,
             )
         except LLMProviderError:
