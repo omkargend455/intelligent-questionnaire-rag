@@ -1,23 +1,53 @@
 """Automated tests for PDF document upload, validation, and page-level extraction."""
 
+import io
+import json
 from collections.abc import Generator
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
+import openpyxl
 import pymupdf
 import pytest
 from fastapi import status
 from fastapi.testclient import TestClient
 
+from app.api.routes.answers import get_answer_generator
 from app.core.config import settings
 from app.main import app
+from app.services.answer_generator import AnswerGenerator
+from app.services.embeddings import EmbeddingGenerationError, HuggingFaceEmbeddingProvider
+from app.services.llm_provider import GeminiLLMProvider
+from app.services.vector_store import FaissVectorStore
 
 PDF_MIME = "application/pdf"
+XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
-@pytest.fixture(scope="module")
-def client() -> Generator[TestClient]:
-    """Test client fixture scoped per module."""
-    with TestClient(app) as test_client:
-        yield test_client
+def _make_mock_hf_client() -> MagicMock:
+    """Create a deterministic 384-dim mock HuggingFaceEmbeddings client."""
+    mock_hf = MagicMock()
+    vec = [1.0] + [0.0] * 383
+    mock_hf.embed_query.return_value = vec
+    mock_hf.embed_documents.side_effect = lambda texts: [vec for _ in texts]
+    return mock_hf
+
+
+@pytest.fixture()
+def client(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Generator[TestClient]:
+    """Test client fixture with isolated temporary vector store and mocked embeddings."""
+    monkeypatch.setattr(settings, "VECTOR_STORE_DIR", str(tmp_path / "vector_store"))
+    mock_hf = _make_mock_hf_client()
+
+    with patch("app.services.embeddings.HuggingFaceEmbeddings", return_value=mock_hf):
+        with TestClient(app) as test_client:
+            yield test_client
+
+    app.dependency_overrides.clear()
 
 
 def build_test_pdf(
@@ -270,3 +300,150 @@ def test_documents_upload_openapi_schema_uses_binary_file_items(client: TestClie
     files_prop = body_schema["properties"]["files"]
     assert files_prop["type"] == "array"
     assert files_prop["items"] == {"type": "string", "format": "binary"}
+
+
+def test_upload_auto_indexes_and_returns_counts(client: TestClient) -> None:
+    """Verify /documents/upload automatically indexes chunks and returns indexing metadata."""
+    pdf_bytes = build_test_pdf(
+        [
+            "Page 1: MFA is mandatory for all administrative logins.",
+            "Page 2: Passwords must be at least 14 characters.",
+        ]
+    )
+
+    response = client.post(
+        "/api/v1/documents/upload",
+        files=[("files", ("iam_policy.pdf", pdf_bytes, PDF_MIME))],
+    )
+
+    assert response.status_code == status.HTTP_200_OK
+    data = response.json()
+    assert data["total_documents"] == 1
+    assert data["indexing_status"] == "indexed"
+    assert data["indexed_document_count"] == 1
+    assert data["indexed_chunk_count"] == 2
+    assert data["added_chunk_count"] == 2
+    assert data["skipped_duplicate_count"] == 0
+
+
+def test_upload_preserves_previous_documents_and_prevents_duplicates(client: TestClient) -> None:
+    """Verify subsequent uploads preserve prior docs and skip duplicate chunks."""
+    pdf_one = build_test_pdf(["Document 1: Access control policy."])
+    pdf_two = build_test_pdf(["Document 2: Backup and recovery policy."])
+
+    res1 = client.post(
+        "/api/v1/documents/upload",
+        files=[("files", ("doc1.pdf", pdf_one, PDF_MIME))],
+    )
+    assert res1.status_code == status.HTTP_200_OK
+    assert res1.json()["indexed_document_count"] == 1
+    assert res1.json()["indexed_chunk_count"] == 1
+
+    # Upload second distinct PDF: both documents must be preserved
+    res2 = client.post(
+        "/api/v1/documents/upload",
+        files=[("files", ("doc2.pdf", pdf_two, PDF_MIME))],
+    )
+    assert res2.status_code == status.HTTP_200_OK
+    assert res2.json()["indexing_status"] == "indexed"
+    assert res2.json()["indexed_document_count"] == 2
+    assert res2.json()["indexed_chunk_count"] == 2
+    assert res2.json()["added_chunk_count"] == 1
+
+    # Re-upload doc1: duplicate chunks must be skipped
+    res3 = client.post(
+        "/api/v1/documents/upload",
+        files=[("files", ("doc1.pdf", pdf_one, PDF_MIME))],
+    )
+    assert res3.status_code == status.HTTP_200_OK
+    data3 = res3.json()
+    assert data3["indexing_status"] == "already_indexed"
+    assert data3["indexed_document_count"] == 2
+    assert data3["indexed_chunk_count"] == 2
+    assert data3["added_chunk_count"] == 0
+    assert data3["skipped_duplicate_count"] == 1
+
+
+def test_upload_failed_indexing_does_not_corrupt_existing_store(client: TestClient) -> None:
+    """Verify embedding/indexing failure leaves existing persisted FAISS index intact."""
+    pdf_one = build_test_pdf(["Existing valid policy content."])
+    res1 = client.post(
+        "/api/v1/documents/upload",
+        files=[("files", ("existing.pdf", pdf_one, PDF_MIME))],
+    )
+    assert res1.status_code == status.HTTP_200_OK
+
+    pdf_two = build_test_pdf(["New policy that fails during embedding."])
+    with patch.object(
+        HuggingFaceEmbeddingProvider,
+        "embed_chunks",
+        side_effect=EmbeddingGenerationError("Simulated embedding failure"),
+    ):
+        res2 = client.post(
+            "/api/v1/documents/upload",
+            files=[("files", ("failing.pdf", pdf_two, PDF_MIME))],
+        )
+
+    assert res2.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
+    assert "existing vector store was not modified" in res2.json()["detail"]
+
+    # Reload persisted store and confirm only the original document is present
+    reloaded = FaissVectorStore.load(settings.VECTOR_STORE_DIR)
+    assert reloaded.total_vectors == 1
+    assert len(reloaded.indexed_document_ids) == 1
+
+
+def test_uploaded_pdf_immediately_available_for_questionnaire_population(
+    client: TestClient,
+) -> None:
+    """Verify uploaded PDF is immediately usable in /questionnaires/populate."""
+    pdf_bytes = build_test_pdf(["Section 10: MFA is mandatory for all remote access and VPN."])
+    upload_res = client.post(
+        "/api/v1/documents/upload",
+        files=[("files", ("Access_Control_Expanded.pdf", pdf_bytes, PDF_MIME))],
+    )
+    assert upload_res.status_code == status.HTTP_200_OK
+    doc_id = upload_res.json()["documents"][0]["metadata"]["document_id"]
+    expected_chunk_id = f"{doc_id}_p1_c0"
+
+    # Mock only Gemini for /questionnaires/populate; retrieval uses the real persisted FAISS store
+    mock_gemini = MagicMock()
+    mock_gemini.models.generate_content.return_value = SimpleNamespace(
+        text=json.dumps(
+            {
+                "answer": "Yes, MFA is mandatory for all remote access and VPN.",
+                "status": "answered",
+                "evidence_sufficiency": "strong",
+                "referenced_chunk_ids": [expected_chunk_id],
+                "evidence_explanation": "Confirmed on page 1 of Access_Control_Expanded.pdf.",
+            }
+        )
+    )
+    app.dependency_overrides[get_answer_generator] = lambda: AnswerGenerator(
+        GeminiLLMProvider(
+            api_key="test-key", model_name="gemini-3.5-flash-lite", client=mock_gemini
+        )
+    )
+
+    wb_in = openpyxl.Workbook()
+    ws_in = wb_in.active
+    ws_in.append(["Question"])
+    ws_in.append(["Is MFA mandatory for remote access?"])
+    buf = io.BytesIO()
+    wb_in.save(buf)
+    wb_in.close()
+
+    pop_res = client.post(
+        "/api/v1/questionnaires/populate",
+        files={"file": ("iam_q.xlsx", buf.getvalue(), XLSX_MIME)},
+    )
+    assert pop_res.status_code == status.HTTP_200_OK
+
+    wb_out = openpyxl.load_workbook(io.BytesIO(pop_res.content))
+    try:
+        ws_out = wb_out.active
+        assert "MFA is mandatory" in ws_out.cell(row=2, column=2).value
+        assert ws_out.cell(row=2, column=3).value == "answered"
+        assert ws_out.cell(row=2, column=5).value == "Access_Control_Expanded.pdf (p. 1)"
+    finally:
+        wb_out.close()

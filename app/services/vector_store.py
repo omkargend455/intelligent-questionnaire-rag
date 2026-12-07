@@ -2,6 +2,7 @@
 
 import json
 import logging
+import os
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -214,14 +215,27 @@ class FaissVectorStore:
 
         index_path = target_dir / INDEX_FILENAME
         metadata_path = target_dir / METADATA_FILENAME
+        tmp_index_path = target_dir / f"{INDEX_FILENAME}.tmp"
+        tmp_metadata_path = target_dir / f"{METADATA_FILENAME}.tmp"
 
-        faiss.write_index(self._index, str(index_path))
         payload = {
             "dimensions": self._dimensions,
             "total_vectors": self.total_vectors,
             "records": self._records,
         }
-        metadata_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+        try:
+            faiss.write_index(self._index, str(tmp_index_path))
+            tmp_metadata_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+            os.replace(tmp_index_path, index_path)
+            os.replace(tmp_metadata_path, metadata_path)
+        except Exception as exc:
+            for tmp_file in (tmp_index_path, tmp_metadata_path):
+                if tmp_file.exists():
+                    tmp_file.unlink(missing_ok=True)
+            raise VectorStoreError(
+                f"Failed to persist FAISS vector store to '{target_dir}': {type(exc).__name__}"
+            ) from exc
 
         logger.info(
             "Persisted FAISS index (%d vectors) to '%s'.",

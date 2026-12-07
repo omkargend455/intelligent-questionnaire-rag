@@ -1,4 +1,4 @@
-"""Pydantic schemas for PDF document ingestion and page-level text extraction."""
+"""Pydantic schemas for PDF document ingestion, page-level extraction, and indexing."""
 
 from pydantic import BaseModel, Field
 
@@ -64,12 +64,41 @@ class ParsedDocument(BaseModel):
 
 
 class DocumentUploadResponse(BaseModel):
-    """Response payload returned after ingesting one or more PDF documents."""
+    """Response payload returned after ingesting and indexing one or more PDF documents."""
 
     total_documents: int = Field(
         ...,
         ge=1,
         description="Total number of PDF documents processed in this request",
         examples=[1],
+    )
+    indexing_status: str = Field(
+        default="indexed",
+        description=("Vector indexing status ('indexed', 'already_indexed', or 'skipped_no_text')"),
+        examples=["indexed"],
+    )
+    indexed_document_count: int = Field(
+        default=0,
+        ge=0,
+        description="Total distinct documents currently persisted in the FAISS vector store",
+        examples=[1],
+    )
+    indexed_chunk_count: int = Field(
+        default=0,
+        ge=0,
+        description="Total chunks currently persisted in the FAISS vector store",
+        examples=[40],
+    )
+    added_chunk_count: int = Field(
+        default=0,
+        ge=0,
+        description="Number of new chunks added to the vector store in this request",
+        examples=[40],
+    )
+    skipped_duplicate_count: int = Field(
+        default=0,
+        ge=0,
+        description="Number of duplicate chunks skipped because they were already indexed",
+        examples=[0],
     )
     documents: list[ParsedDocument]

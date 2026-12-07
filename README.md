@@ -257,13 +257,13 @@ curl -X POST "http://127.0.0.1:8000/api/v1/questionnaires/upload?question_column
   - Enforces `MAX_PDF_PAGES` per document to prevent excessive processing (`HTTP 400`).
   - Rejects corrupted/malformed PDFs and password-protected/encrypted PDFs with clear `HTTP 400` responses.
   - Sanitizes uploaded filenames so directory components are never used as filesystem paths.
-- **Page-by-Page Text Extraction**: Preserves original 1-based page numbers and keeps each page's extracted text separate for future citation grounding.
+- **Page-by-Page Text Extraction**: Preserves original 1-based page numbers and keeps each page's extracted text separate for citation grounding.
+- **Automatic Chunking & FAISS Indexing**: Uploaded PDFs are automatically chunked, embedded with `all-MiniLM-L6-v2`, and persisted atomically into `vector_store/` while preserving previously indexed documents and skipping duplicate chunks.
 - **OCR Detection**: If a PDF has zero pages with extractable text (e.g., scanned/image-only PDF), it is flagged with `requires_ocr: true` and `status: "ocr_required"` without inventing text.
-- **Privacy Assurance**: Extracted document text is never logged; only sanitized metadata (`filename`, `document_id`, page counts, OCR flag) is logged.
+- **Privacy Assurance**: Extracted document text is never logged; only sanitized metadata (`filename`, `document_id`, page counts, indexing counts) is logged.
 
 ### Current Limitations
 - **OCR Not Implemented**: Scanned or image-only PDFs are detected and marked with `requires_ocr: true`, but optical character recognition (OCR) is not yet implemented.
-- **No Vector Storage or RAG Yet**: Vector indexing (Amazon OpenSearch Serverless), semantic retrieval, and LLM answer generation will be implemented in subsequent phases.
 
 ### Example Request (`curl`)
 
@@ -280,6 +280,11 @@ curl -X POST "http://127.0.0.1:8000/api/v1/documents/upload" \
 ```json
 {
   "total_documents": 1,
+  "indexing_status": "indexed",
+  "indexed_document_count": 1,
+  "indexed_chunk_count": 2,
+  "added_chunk_count": 2,
+  "skipped_duplicate_count": 0,
   "documents": [
     {
       "metadata": {
@@ -419,9 +424,14 @@ Accepts an `.xlsx` questionnaire, extracts questions, retrieves top-K PDF chunks
   - `Evidence Notes`: Concise explanation of supporting evidence, missing details, or sanitized error note.
 
 ### Complete End-to-End Workflow (PowerShell)
-1. Ensure `.env` has `GEMINI_API_KEY` set and `vector_store/` is populated with indexed PDFs.
+1. Ensure `.env` has `GEMINI_API_KEY` set.
 2. Start the server: `uvicorn app.main:app --reload`
-3. Upload & populate a questionnaire and save the returned workbook:
+3. Upload one or more source PDFs via `POST /api/v1/documents/upload` (automatically chunks, embeds, and persists to `vector_store/`):
+   ```powershell
+   curl.exe -X POST "http://127.0.0.1:8000/api/v1/documents/upload" `
+     -F "files=@source_policy.pdf"
+   ```
+4. Upload & populate a questionnaire and save the returned workbook (no server restart required):
    ```powershell
    curl.exe -X POST "http://127.0.0.1:8000/api/v1/questionnaires/populate" `
      -F "file=@sample_questionnaire.xlsx" `
