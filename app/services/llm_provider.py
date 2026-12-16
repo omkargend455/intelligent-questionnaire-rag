@@ -69,6 +69,7 @@ class GeminiLLMProvider(LLMProvider):
             else settings.GEMINI_RETRY_BASE_DELAY_SECONDS
         )
         self._client = client
+        self.last_call_attempts: int = 0
 
     def _get_client(self) -> Any:
         """Return injected or lazily initialized google-genai Client."""
@@ -136,6 +137,7 @@ class GeminiLLMProvider(LLMProvider):
         total_attempts = max(1, self.max_retries + 1)
 
         for attempt in range(total_attempts):
+            self.last_call_attempts = attempt + 1
             try:
                 return client.models.generate_content(
                     model=self.model_name,

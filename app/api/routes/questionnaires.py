@@ -6,18 +6,17 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, File, Query, UploadFile, status
 from fastapi.responses import Response
 
-from app.api.routes.answers import get_answer_generator, get_semantic_retriever
+from app.api.routes.answers import get_agentic_rag_workflow
 from app.core.config import settings
 from app.schemas.answer import AnswerGenerationResponse
 from app.schemas.questionnaire import QuestionnaireUploadResponse
-from app.services.answer_generator import AnswerGenerator
+from app.services.agentic_rag import AgenticRAGWorkflow
 from app.services.excel_populator import populate_questionnaire_workbook
 from app.services.file_validation import sanitize_filename
 from app.services.questionnaire_parser import (
     parse_questionnaire_bytes,
     read_and_validate_upload,
 )
-from app.services.retriever import SemanticRetriever
 
 router = APIRouter(prefix="/questionnaires", tags=["Questionnaires"])
 
@@ -89,8 +88,7 @@ async def upload_questionnaire(
 )
 async def populate_questionnaire(
     file: Annotated[UploadFile, File(description="Excel questionnaire (.xlsx)")],
-    retriever: Annotated[SemanticRetriever, Depends(get_semantic_retriever)],
-    answer_generator: Annotated[AnswerGenerator, Depends(get_answer_generator)],
+    workflow: Annotated[AgenticRAGWorkflow, Depends(get_agentic_rag_workflow)],
     sheet_name: Annotated[
         str | None,
         Query(description="Optional worksheet name to target. Defaults to active or first sheet."),
@@ -141,25 +139,26 @@ async def populate_questionnaire(
         has_header=has_header,
     )
 
-    retrieval_results = retriever.retrieve_for_questions(
+    retrieval_results = workflow.retriever.retrieve_for_questions(
         questions=parsed_questionnaire.questions,
         top_k=top_k,
         min_score=min_score,
     )
 
-    generated_answers: list[AnswerGenerationResponse] = []
-    for question, retrieval in zip(
-        parsed_questionnaire.questions,
-        retrieval_results,
-        strict=True,
-    ):
-        generated_answers.append(
-            answer_generator.generate_answer(
-                question_text=question.question_text,
-                retrieved_chunks=retrieval.retrieved_chunks,
-                question_id=question.question_id,
-            )
+    generated_answers: list[AnswerGenerationResponse] = [
+        workflow.run(
+            question_text=question.question_text,
+            question_id=question.question_id,
+            top_k=top_k,
+            min_score=min_score,
+            initial_chunks=retrieval.retrieved_chunks,
         )
+        for question, retrieval in zip(
+            parsed_questionnaire.questions,
+            retrieval_results,
+            strict=True,
+        )
+    ]
 
     populated_bytes = populate_questionnaire_workbook(
         file_bytes=file_bytes,

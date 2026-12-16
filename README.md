@@ -458,3 +458,16 @@ Accepts an `.xlsx` questionnaire, extracts questions, retrieves top-K PDF chunks
   - Writing grounded answers, status, sufficiency, and citations into a downloadable `.xlsx` copy via `POST /api/v1/questionnaires/populate` while preserving styles, widths, and merged cells.
 - [ ] **Phase 8: Cloud-Native Architecture & Containerization**
   - Docker containerization, asynchronous worker queues, and enterprise security hardening.
+
+## Phase 8 — Single-Agent Adaptive RAG (LangGraph)
+
+The `/api/v1/answers/generate` and `/api/v1/questionnaires/populate` endpoints are powered by a single-agent adaptive RAG workflow (`app/services/agentic_rag.py`) built with LangGraph:
+
+1. **Question Analysis (`analyze_question`)**: Deterministic keyword extraction and multi-part detection (0 LLM calls).
+2. **FAISS Retrieval (`retrieve_evidence`)**: Semantic search against the persisted FAISS index.
+3. **Evidence Evaluation (`evaluate_evidence`)**: Deterministic check on top similarity score (`AGENT_MIN_EVIDENCE_SCORE`) and keyword overlap (`AGENT_MIN_KEYWORD_OVERLAP`) (0 LLM calls).
+4. **Conditional Query Rewriting (`rewrite_query`)**: Triggered only when evidence is weak and `AGENT_MAX_RETRIEVAL_RETRIES` / `AGENT_MAX_LLM_CALLS_PER_QUESTION` allow.
+5. **Grounded Answer Generation (`generate_answer`)**: Calls Google Gemini with structured JSON output, treating retrieved chunks as untrusted reference data.
+6. **Answer & Citation Validation (`validate_answer`)**: Deterministic verification of chunk IDs, citation presence, and completeness, with bounded correction retries (`AGENT_MAX_GENERATION_RETRIES`).
+7. **Partial Answer Recovery (`recover_partial_evidence`)**: When a validated answer has `status="partially_answered"`, performs targeted FAISS retrieval for `missing_requirements` (bounded by `AGENT_MAX_PARTIAL_RECOVERY_ATTEMPTS` and `AGENT_MAX_LLM_CALLS_PER_QUESTION`), merges/deduplicates chunks, and regenerates—preserving the best supported partial answer if no new evidence is found.
+8. **Finalization (`finalize_response`)**: Returns backward-compatible `AnswerGenerationResponse` with workflow metadata and distinguishes Gemini 429/503/provider errors from insufficient evidence.

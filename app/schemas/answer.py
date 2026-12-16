@@ -31,6 +31,10 @@ class LLMAnswerPayload(BaseModel):
         ...,
         description="Concise explanation of what the evidence supports or why it is insufficient",
     )
+    missing_requirements: list[str] = Field(
+        default_factory=list,
+        description="Question parts or requirements not yet supported by supplied evidence",
+    )
 
 
 class AnswerCitation(BaseModel):
@@ -62,16 +66,19 @@ class AnswerGenerationRequest(BaseModel):
         ge=1,
         le=50,
         description="Optional override for number of chunks to retrieve from FAISS",
+        examples=[5],
     )
     min_score: float | None = Field(
         default=None,
         ge=-1.0,
         le=1.0,
         description="Optional override for minimum cosine similarity score threshold",
+        examples=[0.0],
     )
     document_ids: list[str] | None = Field(
         default=None,
         description="Optional list of document IDs to restrict retrieval scope",
+        examples=[None],
     )
 
 
@@ -109,4 +116,35 @@ class AnswerGenerationResponse(BaseModel):
     error: str | None = Field(
         default=None,
         description="Sanitized error message if LLM generation failed",
+    )
+    retrieval_attempts: int = Field(
+        default=1,
+        ge=0,
+        description="Number of retrieval attempts executed by the workflow",
+    )
+    generation_attempts: int = Field(
+        default=0,
+        ge=0,
+        description="Number of answer generation/correction attempts executed",
+    )
+    partial_recovery_attempts: int = Field(
+        default=0,
+        ge=0,
+        description="Number of targeted partial-answer recovery attempts executed",
+    )
+    llm_calls_used: int = Field(
+        default=0,
+        ge=0,
+        description="Total LLM calls consumed for this question, including provider retries",
+    )
+    validation_passed: bool = Field(
+        default=True,
+        description="Whether deterministic answer and citation validation passed",
+    )
+    workflow_outcome: str | None = Field(
+        default=None,
+        description=(
+            "Terminal workflow outcome "
+            "(e.g., answered, insufficient_evidence, validation_failed, provider_error)"
+        ),
     )

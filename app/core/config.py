@@ -105,6 +105,49 @@ class Settings(BaseSettings):
         description="Base delay in seconds for exponential backoff on transient Gemini errors",
     )
 
+    # Agentic RAG Workflow Configuration
+    AGENT_MAX_RETRIEVAL_RETRIES: int = Field(
+        default=1,
+        ge=0,
+        le=3,
+        description="Maximum number of query-rewrite and retrieval retries when evidence is weak",
+    )
+    AGENT_MAX_GENERATION_RETRIES: int = Field(
+        default=1,
+        ge=0,
+        le=3,
+        description="Maximum number of answer-correction retries when validation fails",
+    )
+    AGENT_MAX_PARTIAL_RECOVERY_ATTEMPTS: int = Field(
+        default=1,
+        ge=0,
+        le=3,
+        description=(
+            "Maximum number of targeted retrieval recovery attempts "
+            "for partially_answered responses"
+        ),
+    )
+    AGENT_MAX_LLM_CALLS_PER_QUESTION: int = Field(
+        default=6,
+        ge=1,
+        le=20,
+        description="Hard cap on total LLM calls per question, including provider retries",
+    )
+    AGENT_MIN_EVIDENCE_SCORE: float = Field(
+        default=0.25,
+        ge=-1.0,
+        le=1.0,
+        description=(
+            "Minimum top similarity score required to consider retrieved evidence sufficient"
+        ),
+    )
+    AGENT_MIN_KEYWORD_OVERLAP: float = Field(
+        default=0.15,
+        ge=0.0,
+        le=1.0,
+        description="Minimum question keyword overlap ratio required in retrieved evidence",
+    )
+
     @field_validator("GEMINI_THINKING_LEVEL", mode="before")
     @classmethod
     def normalize_thinking_level(cls, value: str) -> str:

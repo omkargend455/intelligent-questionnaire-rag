@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 
 from app.core.config import settings
 from app.schemas.answer import AnswerGenerationRequest, AnswerGenerationResponse
+from app.services.agentic_rag import AgenticRAGWorkflow
 from app.services.answer_generator import AnswerGenerator
 from app.services.embeddings import HuggingFaceEmbeddingProvider
 from app.services.llm_provider import GeminiLLMProvider
@@ -39,32 +40,38 @@ def get_answer_generator() -> AnswerGenerator:
     return AnswerGenerator(llm_provider=GeminiLLMProvider())
 
 
+def get_agentic_rag_workflow(
+    retriever: Annotated[SemanticRetriever, Depends(get_semantic_retriever)],
+    answer_generator: Annotated[AnswerGenerator, Depends(get_answer_generator)],
+) -> AgenticRAGWorkflow:
+    """Construct the single-agent adaptive RAG workflow."""
+    return AgenticRAGWorkflow(
+        retriever=retriever,
+        llm_provider=answer_generator.llm_provider,
+    )
+
+
 @router.post(
     "/generate",
     response_model=AnswerGenerationResponse,
     status_code=status.HTTP_200_OK,
     summary="Generate an evidence-grounded answer for a questionnaire question",
     description=(
-        "Retrieves top-K relevant PDF chunks from the FAISS vector store and generates a "
-        "validated, citation-grounded answer using Google Gemini."
+        "Executes the single-agent LangGraph adaptive RAG workflow: analyzes the question, "
+        "retrieves top-K relevant PDF chunks from FAISS, evaluates evidence sufficiency with "
+        "optional bounded query rewriting, generates a grounded answer via Google Gemini, "
+        "and validates citations."
     ),
 )
 async def generate_answer(
     request: AnswerGenerationRequest,
-    retriever: Annotated[SemanticRetriever, Depends(get_semantic_retriever)],
-    answer_generator: Annotated[AnswerGenerator, Depends(get_answer_generator)],
+    workflow: Annotated[AgenticRAGWorkflow, Depends(get_agentic_rag_workflow)],
 ) -> AnswerGenerationResponse:
-    """Retrieve evidence from FAISS and generate a citation-grounded answer."""
-    doc_filter = set(request.document_ids) if request.document_ids else None
-    retrieved_chunks = retriever.retrieve_for_query(
-        query_text=request.question_text,
+    """Execute the adaptive RAG workflow and return a citation-grounded answer."""
+    return workflow.run(
+        question_text=request.question_text,
+        question_id=request.question_id,
         top_k=request.top_k,
         min_score=request.min_score,
-        document_ids=doc_filter,
-    )
-
-    return answer_generator.generate_answer(
-        question_text=request.question_text,
-        retrieved_chunks=retrieved_chunks,
-        question_id=request.question_id,
+        document_ids=request.document_ids,
     )
