@@ -471,3 +471,35 @@ The `/api/v1/answers/generate` and `/api/v1/questionnaires/populate` endpoints a
 6. **Answer & Citation Validation (`validate_answer`)**: Deterministic verification of chunk IDs, citation presence, and completeness, with bounded correction retries (`AGENT_MAX_GENERATION_RETRIES`).
 7. **Partial Answer Recovery (`recover_partial_evidence`)**: When a validated answer has `status="partially_answered"`, performs targeted FAISS retrieval for `missing_requirements` (bounded by `AGENT_MAX_PARTIAL_RECOVERY_ATTEMPTS` and `AGENT_MAX_LLM_CALLS_PER_QUESTION`), merges/deduplicates chunks, and regenerates—preserving the best supported partial answer if no new evidence is found.
 8. **Finalization (`finalize_response`)**: Returns backward-compatible `AnswerGenerationResponse` with workflow metadata and distinguishes Gemini 429/503/provider errors from insufficient evidence.
+
+## Phase 9 — RAG Evaluation and Performance Benchmarking
+
+The `app/evaluation/` framework compares baseline **Traditional RAG** (`AnswerGenerator`) against the **LangGraph Agentic RAG** workflow (`AgenticRAGWorkflow`) on a verified benchmark dataset (`evaluation/benchmark_dataset.json`, 12 questions across `direct`, `numerical`, `multi_part`, `cross_document`, `partial_recovery`, and `unanswerable` categories).
+
+### Execution Commands
+
+```bash
+# Offline retrieval-only benchmark (default, zero Gemini API calls)
+python -m scripts.evaluate_rag --mode retrieval_only --top-k 5
+
+# Optional question limit to conserve API quota
+python -m scripts.evaluate_rag --mode retrieval_only --limit 5
+
+# Live Gemini benchmark (explicit opt-in required; consumes Gemini quota)
+python -m scripts.evaluate_rag --mode live_gemini --live-confirm --limit 3
+```
+
+Reports are written as timestamped JSON and CSV files to `evaluation/reports/` (per-question results plus aggregate metrics).
+
+### Metric Definitions
+
+- **Retrieval (measured deterministically over answerable questions):**
+  - Initial `Precision@K`, `Recall@K`, `MRR`, and `relevant_evidence_rate` computed strictly on first-pass top-K chunks (never inflated by cumulative adaptive retries).
+  - Separate cumulative adaptive retrieval metrics: `mean_cumulative_recall` and `cumulative_relevant_evidence_rate` across unique chunks gathered during retries/recovery.
+- **Answer (mocked in tests / measured in live mode; omitted in `retrieval_only`):**
+  - `fact_coverage_heuristic` / `completeness_heuristic_rate`: Deterministic substring match for verified `required_facts` (not semantic verification; `semantic_faithfulness_verified=False`).
+  - `citation_accuracy`: Fraction of returned citations matching expected `(filename, page_number)`.
+  - `evidence_faithfulness_heuristic`: Token overlap between answer and cited chunk text (heuristic proxy, not semantic entailment).
+  - `unsupported_claim_heuristic_rate`: Heuristic flag when answers claim support with zero citations or fail to abstain on unanswerable questions (not a verified hallucination rate).
+  - `insufficient_evidence_detection_rate`: Correct abstention on manually reviewed `unanswerable` questions.
+- **Performance:** `embedding_warmup_ms` (cold-start model load reported separately) vs warm-query `mean_latency_ms`, `mean_llm_calls`, `mean_retrieval_attempts`, `mean_generation_attempts`, `provider_failure_rate`, `partial_recovery_trigger_count`, and `partial_recovery_success_rate`.

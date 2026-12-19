@@ -1,0 +1,214 @@
+{
+  "version": "1.0.0",
+  "description": "Verified benchmark dataset derived from indexed policy PDFs in vector_store/ (Access_Control_Expanded.pdf, Security_Policy_Expanded.pdf, Data_Protection.pdf). No ground-truth answers are invented.",
+  "questions": [
+    {
+      "id": "direct_mfa_scope",
+      "category": "direct",
+      "question": "Which accounts and access types require mandatory multi-factor authentication (MFA) under the Access Control Policy?",
+      "expected_answer": "MFA is mandatory for all remote access, VPN, email, and privileged accounts.",
+      "expected_sources": [
+        {
+          "filename": "Access_Control_Expanded.pdf",
+          "page_number": 11,
+          "document_id": "doc_4be6e8d3ed77",
+          "chunk_id": "doc_4be6e8d3ed77_p11_c0"
+        }
+      ],
+      "required_facts": ["remote access", "vpn", "email", "privileged"],
+      "answerable": true,
+      "notes": "Verified from Access_Control_Expanded.pdf page 11 section 10."
+    },
+    {
+      "id": "direct_restricted_encryption",
+      "category": "direct",
+      "question": "What encryption standards are required for Restricted data at rest and in transit under the Data Protection & Privacy Policy?",
+      "expected_answer": "Restricted data requires AES-256 encryption at rest and TLS 1.3 in transit, with strict access logging.",
+      "expected_sources": [
+        {
+          "filename": "Data_Protection.pdf",
+          "page_number": 1,
+          "document_id": "doc_d797a93a0377",
+          "chunk_id": "doc_d797a93a0377_p1_c0"
+        }
+      ],
+      "required_facts": ["aes-256", "tls 1.3"],
+      "answerable": true,
+      "notes": "Verified from Data_Protection.pdf page 1 section 2."
+    },
+    {
+      "id": "num_password_length",
+      "category": "numerical",
+      "question": "What is the minimum password length required by the Access Control Policy, and how many previous passwords cannot be reused?",
+      "expected_answer": "Passwords must contain at least 14 characters, and reuse of the last 12 passwords is prohibited.",
+      "expected_sources": [
+        {
+          "filename": "Access_Control_Expanded.pdf",
+          "page_number": 12,
+          "document_id": "doc_4be6e8d3ed77",
+          "chunk_id": "doc_4be6e8d3ed77_p12_c0"
+        }
+      ],
+      "required_facts": ["14", "12"],
+      "answerable": true,
+      "notes": "Verified from Access_Control_Expanded.pdf page 12 section 11."
+    },
+    {
+      "id": "num_emergency_expiry",
+      "category": "numerical",
+      "question": "After how many hours do emergency access grants expire unless a new approval is recorded?",
+      "expected_answer": "Emergency access grants expire after four hours unless a new approval is recorded.",
+      "expected_sources": [
+        {
+          "filename": "Access_Control_Expanded.pdf",
+          "page_number": 16,
+          "document_id": "doc_4be6e8d3ed77",
+          "chunk_id": "doc_4be6e8d3ed77_p16_c0"
+        }
+      ],
+      "required_facts": ["four hours"],
+      "answerable": true,
+      "notes": "Verified from Access_Control_Expanded.pdf page 16 section 15."
+    },
+    {
+      "id": "num_tier1_rto_rpo",
+      "category": "numerical",
+      "question": "What are the default Tier 1 RTO and RPO recovery targets under the Information Security Policy?",
+      "expected_answer": "The default Tier 1 recovery targets are an RTO of 4 hours and an RPO of 1 hour.",
+      "expected_sources": [
+        {
+          "filename": "Security_Policy_Expanded.pdf",
+          "page_number": 24,
+          "document_id": "doc_46ed5d351596",
+          "chunk_id": "doc_46ed5d351596_p24_c1"
+        }
+      ],
+      "required_facts": ["4 hours", "1 hour"],
+      "answerable": true,
+      "notes": "Verified from Security_Policy_Expanded.pdf page 24 section 22.2."
+    },
+    {
+      "id": "multi_secrets_rotation",
+      "category": "multi_part",
+      "question": "Where must static service credentials be stored, and how frequently must they be rotated under the Access Control Policy?",
+      "expected_answer": "Service credentials must be stored in an approved secrets vault and rotated at least every 90 days where static credentials are used.",
+      "expected_sources": [
+        {
+          "filename": "Access_Control_Expanded.pdf",
+          "page_number": 18,
+          "document_id": "doc_4be6e8d3ed77",
+          "chunk_id": "doc_4be6e8d3ed77_p18_c0"
+        }
+      ],
+      "required_facts": ["secrets vault", "90 days"],
+      "answerable": true,
+      "notes": "Verified from Access_Control_Expanded.pdf page 18 section 17."
+    },
+    {
+      "id": "multi_supplier_incident",
+      "category": "multi_part",
+      "question": "Within what timeframes must suppliers notify the organization of an incident and personnel report a supplier incident internally to the SOC?",
+      "expected_answer": "Suppliers must notify the organization no later than 24 hours after discovery, and personnel who learn of a supplier incident must report it internally to the SOC within 1 hour of discovery.",
+      "expected_sources": [
+        {
+          "filename": "Security_Policy_Expanded.pdf",
+          "page_number": 25,
+          "document_id": "doc_46ed5d351596",
+          "chunk_id": "doc_46ed5d351596_p25_c1"
+        }
+      ],
+      "required_facts": ["24 hours", "1 hour"],
+      "answerable": true,
+      "notes": "Verified from Security_Policy_Expanded.pdf page 25 section 23.3."
+    },
+    {
+      "id": "cross_password_length",
+      "category": "cross_document",
+      "question": "What minimum password length is required across both the Access Control Policy and the Information Security Policy?",
+      "expected_answer": "Both the Access Control Policy (page 12) and the Information Security Policy (page 11) require a minimum password length of 14 characters.",
+      "expected_sources": [
+        {
+          "filename": "Access_Control_Expanded.pdf",
+          "page_number": 12,
+          "document_id": "doc_4be6e8d3ed77",
+          "chunk_id": "doc_4be6e8d3ed77_p12_c0"
+        },
+        {
+          "filename": "Security_Policy_Expanded.pdf",
+          "page_number": 11,
+          "document_id": "doc_46ed5d351596",
+          "chunk_id": "doc_46ed5d351596_p11_c0"
+        }
+      ],
+      "required_facts": ["14"],
+      "answerable": true,
+      "notes": "Cross-document verification across Access_Control_Expanded.pdf p12 and Security_Policy_Expanded.pdf p11."
+    },
+    {
+      "id": "cross_aes256_encryption",
+      "category": "cross_document",
+      "question": "Which encryption algorithm is specified for both Restricted data at rest and customer-data backups across the policies?",
+      "expected_answer": "AES-256 encryption at rest is specified for Restricted data (Data_Protection.pdf, page 1) and for customer-data backups (Security_Policy_Expanded.pdf, page 23).",
+      "expected_sources": [
+        {
+          "filename": "Data_Protection.pdf",
+          "page_number": 1,
+          "document_id": "doc_d797a93a0377",
+          "chunk_id": "doc_d797a93a0377_p1_c0"
+        },
+        {
+          "filename": "Security_Policy_Expanded.pdf",
+          "page_number": 23,
+          "document_id": "doc_46ed5d351596",
+          "chunk_id": "doc_46ed5d351596_p23_c1"
+        }
+      ],
+      "required_facts": ["aes-256"],
+      "answerable": true,
+      "notes": "Cross-document verification across Data_Protection.pdf p1 and Security_Policy_Expanded.pdf p23."
+    },
+    {
+      "id": "partial_access_review_frequencies",
+      "category": "partial_recovery",
+      "question": "How frequently must ordinary user access and privileged access be reviewed under the Information Security Policy?",
+      "expected_answer": "Ordinary user access must be reviewed at least quarterly (page 9), and privileged access rights must be reviewed at least monthly (page 10).",
+      "expected_sources": [
+        {
+          "filename": "Security_Policy_Expanded.pdf",
+          "page_number": 9,
+          "document_id": "doc_46ed5d351596",
+          "chunk_id": "doc_46ed5d351596_p9_c0"
+        },
+        {
+          "filename": "Security_Policy_Expanded.pdf",
+          "page_number": 10,
+          "document_id": "doc_46ed5d351596",
+          "chunk_id": "doc_46ed5d351596_p10_c1"
+        }
+      ],
+      "required_facts": ["quarterly", "monthly"],
+      "answerable": true,
+      "notes": "Phase 8.1 partial recovery benchmark scenario (ordinary p9 + privileged p10)."
+    },
+    {
+      "id": "unanswerable_post_quantum",
+      "category": "unanswerable",
+      "question": "What is the organization's deadline for migrating all systems to post-quantum cryptography (Kyber/Dilithium)?",
+      "expected_answer": "Insufficient evidence in the indexed documents.",
+      "expected_sources": [],
+      "required_facts": [],
+      "answerable": false,
+      "notes": "Manually reviewed Security_Policy_Expanded.pdf p13 (Encryption and cryptographic key management) and Data_Protection.pdf p1 (Encryption Standards); neither addresses post-quantum cryptography or migration deadlines. Broader semantic review noted; absence is scoped to the 216-chunk corpus."
+    },
+    {
+      "id": "unanswerable_security_budget",
+      "category": "unanswerable",
+      "question": "What is the approved annual cybersecurity budget in USD for the upcoming fiscal year?",
+      "expected_answer": "Insufficient evidence in the indexed documents.",
+      "expected_sources": [],
+      "required_facts": [],
+      "answerable": false,
+      "notes": "Manually reviewed policy inventory (Access_Control_Expanded.pdf, Security_Policy_Expanded.pdf, Data_Protection.pdf); Security_Policy_Expanded.pdf p27 mentions 'costly to change' (SDLC) with no cybersecurity budget figures. Absence is scoped to the indexed corpus, not keyword matching alone."
+    }
+  ]
+}
