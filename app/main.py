@@ -1,12 +1,16 @@
 """FastAPI application entrypoint for Intelligent Questionnaire Prepopulation."""
 
 import logging
+import re
+import uuid
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request, status
+from fastapi import Depends, FastAPI, Request, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api.routes import (
     answers_router,
@@ -15,8 +19,10 @@ from app.api.routes import (
     questionnaires_router,
 )
 from app.core.config import settings
+from app.core.security import verify_api_key
 
 logger = logging.getLogger("app")
+_SAFE_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
 @asynccontextmanager
@@ -39,34 +45,101 @@ def create_application() -> FastAPI:
         lifespan=lifespan,
     )
 
-    # Cross-Origin Resource Sharing (CORS) middleware
+    # Cross-Origin Resource Sharing (CORS) middleware with restrictive defaults
+    allow_origins = settings.CORS_ALLOWED_ORIGINS
+    allow_creds = "*" not in allow_origins
     application.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_origins=allow_origins,
+        allow_credentials=allow_creds,
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["Content-Type", "X-API-Key", "X-Request-ID"],
     )
 
-    # Unhandled exception handler ensuring consistent error responses
+    @application.middleware("http")
+    async def request_correlation_middleware(request: Request, call_next):
+        """Attach a safe correlation ID to every request and response."""
+        incoming_id = request.headers.get("X-Request-ID", "")
+        request_id = (
+            incoming_id if _SAFE_REQUEST_ID_RE.match(incoming_id) else uuid.uuid4().hex
+        )
+        request.state.request_id = request_id
+        response = await call_next(request)
+        response.headers["X-Request-ID"] = request_id
+        logger.info(
+            "method=%s path=%s status=%d request_id=%s",
+            request.method,
+            request.url.path,
+            response.status_code,
+            request_id,
+        )
+        return response
+
+    @application.exception_handler(StarletteHTTPException)
+    async def http_exception_handler(
+        request: Request, exc: StarletteHTTPException
+    ) -> JSONResponse:
+        request_id = getattr(request.state, "request_id", None)
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={
+                "detail": exc.detail,
+                "error_code": f"http_{exc.status_code}",
+                "request_id": request_id,
+            },
+            headers=getattr(exc, "headers", None),
+        )
+
+    @application.exception_handler(RequestValidationError)
+    async def validation_exception_handler(
+        request: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        request_id = getattr(request.state, "request_id", None)
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            content={
+                "detail": "Request validation failed.",
+                "error_code": "validation_error",
+                "request_id": request_id,
+                "errors": [
+                    {"loc": list(e.get("loc", ())), "msg": e.get("msg", "")}
+                    for e in exc.errors()
+                ],
+            },
+        )
+
+    # Unhandled exception handler ensuring sanitized error responses without stack traces
     @application.exception_handler(Exception)
     async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+        request_id = getattr(request.state, "request_id", None)
         logger.error(
-            "Unhandled exception processing request to %s: %s",
+            "Unhandled exception method=%s path=%s request_id=%s error_type=%s",
+            request.method,
             request.url.path,
-            exc,
-            exc_info=True,
+            request_id,
+            type(exc).__name__,
         )
         return JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            content={"detail": "Internal server error occurred."},
+            content={
+                "detail": "Internal server error occurred.",
+                "error_code": "internal_server_error",
+                "request_id": request_id,
+            },
         )
 
-    # Register API routers
+    # Register API routers (health endpoints remain public for probes)
+    protected = [Depends(verify_api_key)]
     application.include_router(health_router)
-    application.include_router(questionnaires_router, prefix=settings.API_V1_STR)
-    application.include_router(documents_router, prefix=settings.API_V1_STR)
-    application.include_router(answers_router, prefix=settings.API_V1_STR)
+    application.include_router(
+        questionnaires_router, prefix=settings.API_V1_STR, dependencies=protected
+    )
+    application.include_router(
+        documents_router, prefix=settings.API_V1_STR, dependencies=protected
+    )
+    application.include_router(
+        answers_router, prefix=settings.API_V1_STR, dependencies=protected
+    )
 
     return application
 

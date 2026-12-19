@@ -242,6 +242,7 @@ def test_agentic_rag_distinguishes_gemini_429_503_from_insufficient_evidence() -
             LLMProviderError(
                 "Gemini API rate limit exceeded (429).",
                 error_code="gemini_rate_limited",
+                attempts_used=3,
             )
         ]
     )

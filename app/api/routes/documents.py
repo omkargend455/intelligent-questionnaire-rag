@@ -73,6 +73,14 @@ async def upload_documents(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="At least one PDF file must be provided.",
         )
+    if len(files) > settings.MAX_UPLOAD_FILES_PER_REQUEST:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"Too many files uploaded ({len(files)}). Maximum allowed per request is "
+                f"{settings.MAX_UPLOAD_FILES_PER_REQUEST}."
+            ),
+        )
 
     parsed_documents: list[ParsedDocument] = []
     for upload in files:

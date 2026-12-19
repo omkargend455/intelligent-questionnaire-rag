@@ -68,6 +68,14 @@ async def generate_answer(
     workflow: Annotated[AgenticRAGWorkflow, Depends(get_agentic_rag_workflow)],
 ) -> AnswerGenerationResponse:
     """Execute the adaptive RAG workflow and return a citation-grounded answer."""
+    if len(request.question_text) > settings.MAX_QUESTION_LENGTH:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"Question length exceeds maximum allowed limit of "
+                f"{settings.MAX_QUESTION_LENGTH} characters."
+            ),
+        )
     return workflow.run(
         question_text=request.question_text,
         question_id=request.question_id,

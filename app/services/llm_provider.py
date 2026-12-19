@@ -22,10 +22,16 @@ TRANSIENT_HTTP_STATUS_CODES: frozenset[int] = frozenset({429, 503})
 class LLMProviderError(Exception):
     """Sanitized exception raised when an LLM provider request or response fails."""
 
-    def __init__(self, message: str, error_code: str = "llm_error") -> None:
+    def __init__(
+        self,
+        message: str,
+        error_code: str = "llm_error",
+        attempts_used: int = 1,
+    ) -> None:
         super().__init__(message)
         self.message = message
         self.error_code = error_code
+        self.attempts_used = attempts_used
 
 
 class LLMProvider(ABC):
@@ -41,6 +47,27 @@ class LLMProvider(ABC):
         response_schema: type[SchemaT],
     ) -> SchemaT:
         """Generate a validated structured Pydantic response from the LLM."""
+
+    def generate_structured_with_meta(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        response_schema: type[SchemaT],
+        max_attempts: int | None = None,
+    ) -> tuple[SchemaT, int]:
+        """Generate a structured response and return ``(payload, attempts_used)`` thread-safely."""
+        if max_attempts is not None and max_attempts <= 0:
+            raise LLMProviderError(
+                "LLM call budget exhausted before invoking provider.",
+                error_code="budget_exhausted",
+                attempts_used=0,
+            )
+        payload = self.generate_structured(
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            response_schema=response_schema,
+        )
+        return payload, 1
 
 
 class GeminiLLMProvider(LLMProvider):
@@ -132,18 +159,31 @@ class GeminiLLMProvider(LLMProvider):
         client: Any,
         user_prompt: str,
         config: types.GenerateContentConfig,
-    ) -> Any:
-        """Invoke generate_content with limited exponential backoff for transient 429/503 errors."""
-        total_attempts = max(1, self.max_retries + 1)
+        max_attempts: int | None = None,
+    ) -> tuple[Any, int]:
+        """Invoke generate_content with bounded retries and return ``(response, attempts_used)``."""
+        configured_total = max(1, self.max_retries + 1)
+        total_attempts = (
+            min(configured_total, max_attempts) if max_attempts is not None else configured_total
+        )
+        if total_attempts <= 0:
+            raise LLMProviderError(
+                "LLM call budget exhausted before invoking Gemini API.",
+                error_code="budget_exhausted",
+                attempts_used=0,
+            )
 
+        attempts_used = 0
         for attempt in range(total_attempts):
-            self.last_call_attempts = attempt + 1
+            attempts_used = attempt + 1
+            self.last_call_attempts = attempts_used
             try:
-                return client.models.generate_content(
+                response = client.models.generate_content(
                     model=self.model_name,
                     contents=user_prompt,
                     config=config,
                 )
+                return response, attempts_used
             except errors.APIError as exc:
                 code = getattr(exc, "code", None)
                 if code in TRANSIENT_HTTP_STATUS_CODES and attempt < total_attempts - 1:
@@ -160,28 +200,45 @@ class GeminiLLMProvider(LLMProvider):
                     if delay > 0:
                         time.sleep(delay)
                     continue
-                raise
+                mapped = self._classify_api_error(exc)
+                mapped.attempts_used = attempts_used
+                raise mapped from exc
+        raise LLMProviderError(
+            "Gemini API request failed after bounded retries.",
+            error_code="api_error",
+            attempts_used=attempts_used,
+        )
 
-    def generate_structured(
+    def generate_structured_with_meta(
         self,
         system_prompt: str,
         user_prompt: str,
         response_schema: type[SchemaT],
-    ) -> SchemaT:
-        """Call Gemini generate_content and validate the structured JSON response."""
+        max_attempts: int | None = None,
+    ) -> tuple[SchemaT, int]:
+        """Call Gemini generate_content thread-safely and return ``(payload, attempts_used)``."""
+        if max_attempts is not None and max_attempts <= 0:
+            raise LLMProviderError(
+                "LLM call budget exhausted before invoking Gemini API.",
+                error_code="budget_exhausted",
+                attempts_used=0,
+            )
         client = self._get_client()
         config = self._build_config(system_prompt=system_prompt, response_schema=response_schema)
+        attempts_used = 1
 
         try:
-            response = self._invoke_with_retry(
+            response, attempts_used = self._invoke_with_retry(
                 client=client,
                 user_prompt=user_prompt,
                 config=config,
+                max_attempts=max_attempts,
             )
         except LLMProviderError:
             raise
         except errors.APIError as exc:
             mapped = self._classify_api_error(exc)
+            mapped.attempts_used = attempts_used
             logger.warning(
                 "Gemini APIError classified as %s (model=%s, code=%s).",
                 mapped.error_code,
@@ -194,6 +251,7 @@ class GeminiLLMProvider(LLMProvider):
             raise LLMProviderError(
                 "Gemini API request timed out.",
                 error_code="timeout",
+                attempts_used=attempts_used,
             ) from exc
         except (ConnectionError, OSError, httpx.RequestError) as exc:
             logger.warning(
@@ -204,6 +262,7 @@ class GeminiLLMProvider(LLMProvider):
             raise LLMProviderError(
                 "Network error while communicating with Gemini API.",
                 error_code="network_error",
+                attempts_used=attempts_used,
             ) from exc
         except Exception as exc:
             logger.warning(
@@ -214,6 +273,7 @@ class GeminiLLMProvider(LLMProvider):
             raise LLMProviderError(
                 "Unexpected error while calling Gemini API.",
                 error_code="api_error",
+                attempts_used=attempts_used,
             ) from exc
 
         raw_text = getattr(response, "text", None)
@@ -222,6 +282,7 @@ class GeminiLLMProvider(LLMProvider):
             raise LLMProviderError(
                 "Gemini returned an empty response.",
                 error_code="empty_response",
+                attempts_used=attempts_used,
             )
 
         try:
@@ -231,13 +292,29 @@ class GeminiLLMProvider(LLMProvider):
             raise LLMProviderError(
                 "Gemini returned malformed JSON.",
                 error_code="malformed_json",
+                attempts_used=attempts_used,
             ) from exc
 
         try:
-            return response_schema.model_validate(parsed_json)
+            return response_schema.model_validate(parsed_json), attempts_used
         except ValidationError as exc:
             logger.warning("Gemini JSON failed schema validation (model=%s).", self.model_name)
             raise LLMProviderError(
                 "Gemini response did not match the expected schema.",
                 error_code="invalid_response",
+                attempts_used=attempts_used,
             ) from exc
+
+    def generate_structured(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        response_schema: type[SchemaT],
+    ) -> SchemaT:
+        """Call Gemini generate_content and validate the structured JSON response."""
+        payload, _ = self.generate_structured_with_meta(
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            response_schema=response_schema,
+        )
+        return payload

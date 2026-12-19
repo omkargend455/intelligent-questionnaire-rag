@@ -24,8 +24,51 @@ class Settings(BaseSettings):
 
     # File Upload & Ingestion Constraints
     MAX_UPLOAD_SIZE_BYTES: int = 10 * 1024 * 1024  # 10 MB
+    MAX_UPLOAD_FILES_PER_REQUEST: int = Field(
+        default=10,
+        ge=1,
+        le=100,
+        description="Maximum number of PDF files accepted in a single upload request",
+    )
+    MAX_XLSX_UNCOMPRESSED_BYTES: int = Field(
+        default=50 * 1024 * 1024,  # 50 MB
+        ge=1024,
+        description="Maximum total uncompressed size allowed for XLSX ZIP archives",
+    )
+    MAX_XLSX_ZIP_ENTRIES: int = Field(
+        default=500,
+        ge=1,
+        le=10000,
+        description="Maximum number of archive entries allowed in an XLSX file",
+    )
+    MAX_XLSX_COMPRESSION_RATIO: float = Field(
+        default=100.0,
+        gt=1.0,
+        le=1000.0,
+        description="Maximum allowed uncompressed-to-compressed ratio for XLSX ZIP entries",
+    )
+    MAX_QUESTION_LENGTH: int = Field(
+        default=2000,
+        ge=10,
+        le=20000,
+        description="Maximum character length allowed for a single question string",
+    )
     DEFAULT_QUESTION_COLUMN: str = "Question"
     MAX_PDF_PAGES: int = 200
+
+    # API Security & CORS Configuration
+    API_AUTH_ENABLED: bool = Field(
+        default=False,
+        description="Enable X-API-Key authentication for protected API routes",
+    )
+    API_KEY: str = Field(
+        default="",
+        description="Secret API key required in X-API-Key header when API_AUTH_ENABLED=true",
+    )
+    CORS_ALLOWED_ORIGINS: list[str] = Field(
+        default_factory=lambda: ["http://127.0.0.1:8000", "http://localhost:8000"],
+        description="Explicit list of allowed CORS origins (never use '*' with credentials)",
+    )
 
     # Text Chunking Configuration
     CHUNK_SIZE: int = Field(default=1000, ge=50, description="Maximum characters per text chunk")

@@ -503,3 +503,25 @@ Reports are written as timestamped JSON and CSV files to `evaluation/reports/` (
   - `unsupported_claim_heuristic_rate`: Heuristic flag when answers claim support with zero citations or fail to abstain on unanswerable questions (not a verified hallucination rate).
   - `insufficient_evidence_detection_rate`: Correct abstention on manually reviewed `unanswerable` questions.
 - **Performance:** `embedding_warmup_ms` (cold-start model load reported separately) vs warm-query `mean_latency_ms`, `mean_llm_calls`, `mean_retrieval_attempts`, `mean_generation_attempts`, `provider_failure_rate`, `partial_recovery_trigger_count`, and `partial_recovery_success_rate`.
+
+## Phase 10 — Backend Hardening, Security and Reliability
+
+### Configuration Options
+- `API_AUTH_ENABLED` (default `false`) & `API_KEY`: Enables constant-time `X-API-Key` authentication on `/api/v1/*` routes using `secrets.compare_digest`. Health probes and Swagger docs remain public.
+- `CORS_ALLOWED_ORIGINS`: Explicit allowed origins (default `["http://127.0.0.1:8000", "http://localhost:8000"]`; avoids wildcard `*` with credentials).
+- `MAX_UPLOAD_FILES_PER_REQUEST` (default `10`), `MAX_XLSX_UNCOMPRESSED_BYTES` (default `50 MB`), `MAX_XLSX_ZIP_ENTRIES` (default `500`), `MAX_XLSX_COMPRESSION_RATIO` (default `100.0`), and `MAX_QUESTION_LENGTH` (default `2000`).
+
+### Protections & Limitations
+- **Upload Validation**: Verifies PDF (`%PDF-`) and XLSX (`PK\x03\x04`) magic bytes, filename sanitization (directory traversal, quotes, control chars), and ZIP-bomb limits.
+- **FAISS Persistence**: Per-instance and per-directory `RLock` synchronization, index backup/rollback if replacing `metadata.json` fails, and load-time validation of dimensions, vector totals, and duplicate chunk IDs without silent deletion. Note: locks are process-local (single-worker); multi-process deployments require external file locking or a dedicated vector DB.
+- **LLM Reliability**: Thread-safe `generate_structured_with_meta(..., max_attempts=remaining)` eliminates shared mutable retry-counter races and caps provider retries within `AGENT_MAX_LLM_CALLS_PER_QUESTION`.
+- **Observability**: `X-Request-ID` correlation middleware, standardized error payloads (`detail`, `error_code`, `request_id`), and zero-quota `/health/live` and `/health/ready` probes.
+- **RAG Security**: Wraps chunk text in `<untrusted_evidence>` delimiters and neutralizes embedded delimiter tags. This reduces prompt-injection risk but does **not** guarantee complete immunity against adversarial content or hallucinations.
+
+### Manual Verification
+```bash
+# Liveness and readiness probes (no Gemini calls)
+curl http://127.0.0.1:8000/health/live
+curl http://127.0.0.1:8000/health/ready
+```
+With `API_AUTH_ENABLED=true` and `API_KEY=<secret>`, authorize in Swagger UI (`/docs` → **Authorize** → `X-API-Key`).

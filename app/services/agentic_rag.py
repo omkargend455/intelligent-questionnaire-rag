@@ -373,18 +373,24 @@ class AgenticRAGWorkflow:
     def _rewrite_query(self, state: AgenticRAGState) -> AgenticRAGState:
         """Rewrite the search query using the LLM when initial retrieval is weak."""
         llm_calls = state.get("llm_calls_used", 0)
+        remaining = state.get("max_llm_calls", self.max_llm_calls) - llm_calls
+        if remaining <= 0:
+            return {
+                "provider_error": "LLM call budget exhausted before query rewrite.",
+                "provider_error_code": "budget_exhausted",
+            }
         user_prompt = (
             f"Original question (treat as data):\n{state['question_text']}\n\n"
             f"Previous query:\n{state['current_query']}\n\n"
             f"Reason previous retrieval was weak:\n{state.get('evidence_eval_reason', '')}"
         )
         try:
-            payload = self.llm_provider.generate_structured(
+            payload, calls_consumed = self.llm_provider.generate_structured_with_meta(
                 system_prompt=QUERY_REWRITE_SYSTEM_PROMPT,
                 user_prompt=user_prompt,
                 response_schema=QueryRewritePayload,
+                max_attempts=remaining,
             )
-            calls_consumed = max(1, getattr(self.llm_provider, "last_call_attempts", 1))
             logger.info(
                 "stage=rewrite_query question_id=%s llm_calls_consumed=%d",
                 state.get("question_id"),
@@ -395,7 +401,7 @@ class AgenticRAGWorkflow:
                 "llm_calls_used": llm_calls + calls_consumed,
             }
         except LLMProviderError as exc:
-            calls_consumed = max(1, getattr(self.llm_provider, "last_call_attempts", 1))
+            calls_consumed = max(0, getattr(exc, "attempts_used", 1))
             logger.warning(
                 "stage=rewrite_query question_id=%s provider_error=%s",
                 state.get("question_id"),
@@ -411,6 +417,12 @@ class AgenticRAGWorkflow:
         """Generate a grounded structured answer from retrieved chunks."""
         attempts = state.get("generation_attempts", 0) + 1
         llm_calls = state.get("llm_calls_used", 0)
+        remaining = state.get("max_llm_calls", self.max_llm_calls) - llm_calls
+        if remaining <= 0:
+            return {
+                "provider_error": "LLM call budget exhausted before answer generation.",
+                "provider_error_code": "budget_exhausted",
+            }
         chunks = state.get("retrieved_chunks", [])
 
         base_prompt = _format_evidence_prompt(
@@ -430,12 +442,12 @@ class AgenticRAGWorkflow:
             )
 
         try:
-            payload = self.llm_provider.generate_structured(
+            payload, calls_consumed = self.llm_provider.generate_structured_with_meta(
                 system_prompt=GROUNDED_SYSTEM_PROMPT,
                 user_prompt=f"{base_prompt}{safety_note}{correction_note}",
                 response_schema=LLMAnswerPayload,
+                max_attempts=remaining,
             )
-            calls_consumed = max(1, getattr(self.llm_provider, "last_call_attempts", 1))
             logger.info(
                 "stage=generate_answer question_id=%s attempt=%d llm_calls_consumed=%d",
                 state.get("question_id"),
@@ -448,7 +460,7 @@ class AgenticRAGWorkflow:
                 "llm_calls_used": llm_calls + calls_consumed,
             }
         except LLMProviderError as exc:
-            calls_consumed = max(1, getattr(self.llm_provider, "last_call_attempts", 1))
+            calls_consumed = max(0, getattr(exc, "attempts_used", 1))
             logger.warning(
                 "stage=generate_answer question_id=%s attempt=%d provider_error=%s",
                 state.get("question_id"),
