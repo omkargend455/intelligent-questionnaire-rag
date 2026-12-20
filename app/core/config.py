@@ -94,7 +94,7 @@ class Settings(BaseSettings):
         description="Compute device for HuggingFace embeddings (e.g., 'cpu', 'cuda')",
     )
     EMBEDDING_BATCH_SIZE: int = Field(
-        default=16,
+        default=64,
         ge=1,
         le=256,
         description="Number of chunks processed per embedding batch",

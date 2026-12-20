@@ -4,6 +4,7 @@ import logging
 from pathlib import Path
 from typing import Annotated
 
+import anyio
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 
 from app.core.config import settings
@@ -91,18 +92,22 @@ async def upload_documents(
             file_label="PDF documents",
         )
         safe_name = sanitize_filename(upload.filename, fallback="document.pdf")
-        parsed_doc = parse_pdf_bytes(
-            file_bytes=file_bytes,
-            filename=safe_name,
-            max_pages=settings.MAX_PDF_PAGES,
+        parsed_doc = await anyio.to_thread.run_sync(
+            lambda data=file_bytes, name=safe_name: parse_pdf_bytes(
+                file_bytes=data,
+                filename=name,
+                max_pages=settings.MAX_PDF_PAGES,
+            )
         )
         parsed_documents.append(parsed_doc)
 
     try:
-        summary = retriever.index_documents(
-            documents=parsed_documents,
-            persist=True,
-            persist_dir=settings.VECTOR_STORE_DIR,
+        summary = await anyio.to_thread.run_sync(
+            lambda: retriever.index_documents(
+                documents=parsed_documents,
+                persist=True,
+                persist_dir=settings.VECTOR_STORE_DIR,
+            )
         )
     except (EmbeddingGenerationError, VectorStoreError) as exc:
         logger.error("Automatic PDF indexing failed (%s).", type(exc).__name__)

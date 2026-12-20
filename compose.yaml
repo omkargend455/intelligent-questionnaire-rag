@@ -24,7 +24,7 @@ services:
       GEMINI_THINKING_LEVEL: ${GEMINI_THINKING_LEVEL:-MEDIUM}
       EMBEDDING_MODEL_NAME: ${EMBEDDING_MODEL_NAME:-sentence-transformers/all-MiniLM-L6-v2}
       EMBEDDING_DEVICE: cpu
-      EMBEDDING_BATCH_SIZE: ${EMBEDDING_BATCH_SIZE:-16}
+      EMBEDDING_BATCH_SIZE: ${EMBEDDING_BATCH_SIZE:-64}
       VECTOR_STORE_DIR: /app/vector_store
       HF_HOME: /cache/huggingface
       HUGGINGFACE_HUB_CACHE: /cache/huggingface/hub
@@ -81,6 +81,7 @@ services:
       BACKEND_URL: http://backend:8000
       BACKEND_API_KEY: ${API_KEY:?API_KEY must be set in .env or shell environment}
       BACKEND_TIMEOUT_SECONDS: ${BACKEND_TIMEOUT_SECONDS:-180}
+      BACKEND_UPLOAD_TIMEOUT_SECONDS: ${BACKEND_UPLOAD_TIMEOUT_SECONDS:-600}
       BACKEND_HEALTH_TIMEOUT_SECONDS: ${BACKEND_HEALTH_TIMEOUT_SECONDS:-10}
       EVALUATION_REPORTS_DIR: /app/evaluation/reports
     volumes:

@@ -174,20 +174,31 @@ def test_huggingface_runtime_error_handled() -> None:
 
 
 def test_huggingface_lazy_client_initializes_with_configured_model() -> None:
-    """Verify HuggingFaceEmbeddingProvider constructs HuggingFaceEmbeddings with defaults."""
+    """Verify HuggingFaceEmbeddingProvider caches HuggingFaceEmbeddings across instances."""
+    from app.core.config import Settings
+    from app.services.embeddings import clear_embedding_model_cache
+
+    assert Settings(_env_file=None).EMBEDDING_BATCH_SIZE == 64
+    clear_embedding_model_cache()
     mock_hf_instance = MagicMock()
     mock_hf_instance.embed_query.return_value = _make_vector(0.5)
 
-    with patch(
-        "app.services.embeddings.HuggingFaceEmbeddings",
-        return_value=mock_hf_instance,
-    ) as mock_ctor:
-        provider = HuggingFaceEmbeddingProvider()
-        result = provider.embed_text("Test text")
+    try:
+        with patch(
+            "app.services.embeddings.HuggingFaceEmbeddings",
+            return_value=mock_hf_instance,
+        ) as mock_ctor:
+            provider_a = HuggingFaceEmbeddingProvider()
+            provider_b = HuggingFaceEmbeddingProvider()
+            result_a = provider_a.embed_text("Test text A")
+            result_b = provider_b.embed_text("Test text B")
 
-    assert len(result) == EMBEDDING_DIMS
-    mock_ctor.assert_called_once_with(
-        model_name="sentence-transformers/all-MiniLM-L6-v2",
-        model_kwargs={"device": "cpu"},
-        encode_kwargs={"normalize_embeddings": True},
-    )
+        assert len(result_a) == EMBEDDING_DIMS
+        assert len(result_b) == EMBEDDING_DIMS
+        mock_ctor.assert_called_once_with(
+            model_name="sentence-transformers/all-MiniLM-L6-v2",
+            model_kwargs={"device": "cpu"},
+            encode_kwargs={"normalize_embeddings": True, "batch_size": provider_a.batch_size},
+        )
+    finally:
+        clear_embedding_model_cache()

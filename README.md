@@ -330,7 +330,7 @@ Add or override these in `.env` (validated by Pydantic Settings; `CHUNK_OVERLAP`
 - `CHUNK_OVERLAP`: Overlapping characters between consecutive chunks (default: `200`, minimum: `0`).
 - `EMBEDDING_MODEL_NAME`: HuggingFace embedding model name (default: `"sentence-transformers/all-MiniLM-L6-v2"`).
 - `EMBEDDING_DEVICE`: Compute device for inference (default: `"cpu"`).
-- `EMBEDDING_BATCH_SIZE`: Chunks processed per embedding batch (default: `16`).
+- `EMBEDDING_BATCH_SIZE`: Chunks processed per embedding batch (default: `64`).
 
 ---
 
@@ -551,7 +551,8 @@ Configure via server-side environment variables or `frontend/.streamlit/secrets.
 
 - `BACKEND_URL` — FastAPI base URL (default: `http://127.0.0.1:8000`)
 - `BACKEND_API_KEY` — Secret sent in the `X-API-Key` header when `API_AUTH_ENABLED=true` on the backend (never exposed in the UI or logs)
-- `BACKEND_TIMEOUT_SECONDS` — Request timeout for indexing and LLM endpoints (default: `180`)
+- `BACKEND_TIMEOUT_SECONDS` — Request timeout for LLM endpoints (default: `180`)
+- `BACKEND_UPLOAD_TIMEOUT_SECONDS` — Request timeout for PDF upload and indexing (default: `600`)
 - `BACKEND_HEALTH_TIMEOUT_SECONDS` — Timeout for `/health` and `/health/ready` probes (default: `10`)
 - `EVALUATION_REPORTS_DIR` — Local directory for existing JSON/CSV evaluation reports (default: `evaluation/reports`)
 
@@ -616,7 +617,7 @@ The application is containerized as two separate services (`backend` and `fronte
   - `RETRIEVAL_TOP_K`, `RETRIEVAL_MIN_SCORE`, `CHUNK_SIZE`, `CHUNK_OVERLAP`
   - Upload limits and Agentic RAG retry caps
 - Frontend-only:
-  - `BACKEND_TIMEOUT_SECONDS` (default `180`), `BACKEND_HEALTH_TIMEOUT_SECONDS` (default `10`)
+  - `BACKEND_TIMEOUT_SECONDS` (default `180`), `BACKEND_UPLOAD_TIMEOUT_SECONDS` (default `600`), `BACKEND_HEALTH_TIMEOUT_SECONDS` (default `10`)
 
 ### Build, Start, Health, Logs, Restart & Stop (Windows PowerShell)
 ```powershell

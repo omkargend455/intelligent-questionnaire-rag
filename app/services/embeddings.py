@@ -1,6 +1,7 @@
 """Embedding generation service using LangChain HuggingFaceEmbeddings."""
 
 import logging
+import threading
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from typing import Any
@@ -16,6 +17,37 @@ from app.schemas.embedding import (
 )
 
 logger = logging.getLogger("app.services.embeddings")
+
+_MODEL_CACHE_LOCK = threading.Lock()
+_MODEL_CACHE: dict[tuple[str, str], HuggingFaceEmbeddings] = {}
+
+
+def _get_cached_hf_embeddings(
+    model_name: str,
+    device: str,
+    batch_size: int,
+) -> HuggingFaceEmbeddings:
+    """Return a process-wide cached HuggingFaceEmbeddings instance keyed by (model, device)."""
+    key = (model_name, device)
+    cached = _MODEL_CACHE.get(key)
+    if cached is not None:
+        return cached
+    with _MODEL_CACHE_LOCK:
+        cached = _MODEL_CACHE.get(key)
+        if cached is None:
+            cached = HuggingFaceEmbeddings(
+                model_name=model_name,
+                model_kwargs={"device": device},
+                encode_kwargs={"normalize_embeddings": True, "batch_size": batch_size},
+            )
+            _MODEL_CACHE[key] = cached
+        return cached
+
+
+def clear_embedding_model_cache() -> None:
+    """Clear the process-wide HuggingFaceEmbeddings cache (useful for tests)."""
+    with _MODEL_CACHE_LOCK:
+        _MODEL_CACHE.clear()
 
 
 class EmbeddingGenerationError(Exception):
@@ -129,12 +161,12 @@ class HuggingFaceEmbeddingProvider(EmbeddingProvider):
         self._client = embeddings_client
 
     def _get_client(self) -> Any:
-        """Return injected or lazily initialized HuggingFaceEmbeddings instance."""
+        """Return injected or process-cached HuggingFaceEmbeddings instance."""
         if self._client is None:
-            self._client = HuggingFaceEmbeddings(
+            self._client = _get_cached_hf_embeddings(
                 model_name=self.model_name,
-                model_kwargs={"device": self.device},
-                encode_kwargs={"normalize_embeddings": True},
+                device=self.device,
+                batch_size=self.batch_size,
             )
         return self._client
 

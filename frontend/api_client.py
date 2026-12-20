@@ -170,12 +170,14 @@ class BackendAPIClient:
         *,
         api_key: str = "",
         timeout_seconds: float = 180.0,
+        upload_timeout_seconds: float = 600.0,
         health_timeout_seconds: float = 10.0,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self._api_key = api_key
         self.timeout_seconds = timeout_seconds
+        self.upload_timeout_seconds = upload_timeout_seconds
         self.health_timeout_seconds = health_timeout_seconds
         self._transport = transport
 
@@ -212,9 +214,14 @@ class BackendAPIClient:
             ) as client:
                 response = client.request(method, url, headers=headers, **kwargs)
         except httpx.TimeoutException as exc:
+            hint = (
+                "The backend may still be finishing document indexing; "
+                "check the Dashboard vector count before re-uploading."
+                if path == "/api/v1/documents/upload"
+                else "The backend may still be processing; avoid blindly resubmitting LLM calls."
+            )
             raise BackendAPIError(
-                f"Request to {path} timed out after {effective_timeout:.0f}s. "
-                "The backend may still be processing; avoid blindly resubmitting LLM calls.",
+                f"Request to {path} timed out after {effective_timeout:.0f}s. {hint}",
                 kind="timeout",
                 request_id=request_id,
             ) from exc
@@ -307,7 +314,12 @@ class BackendAPIClient:
         if not files:
             raise ValueError("At least one PDF file must be provided.")
         multipart = [("files", (name, data, PDF_MEDIA_TYPE)) for name, data in files]
-        return self._request_json("POST", "/api/v1/documents/upload", files=multipart)
+        return self._request_json(
+            "POST",
+            "/api/v1/documents/upload",
+            timeout=self.upload_timeout_seconds,
+            files=multipart,
+        )
 
     def upload_questionnaire(
         self,

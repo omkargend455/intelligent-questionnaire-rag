@@ -14,6 +14,7 @@ from urllib.parse import urlparse
 
 DEFAULT_BACKEND_URL = "http://127.0.0.1:8000"
 DEFAULT_TIMEOUT_SECONDS = 180.0
+DEFAULT_UPLOAD_TIMEOUT_SECONDS = 600.0
 DEFAULT_HEALTH_TIMEOUT_SECONDS = 10.0
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_REPORTS_DIR = REPO_ROOT / "evaluation" / "reports"
@@ -83,6 +84,7 @@ class FrontendConfig:
     backend_url: str = DEFAULT_BACKEND_URL
     api_key: str = field(default="", repr=False)
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS
+    upload_timeout_seconds: float = DEFAULT_UPLOAD_TIMEOUT_SECONDS
     health_timeout_seconds: float = DEFAULT_HEALTH_TIMEOUT_SECONDS
     reports_dir: Path = DEFAULT_REPORTS_DIR
     backend_url_source: str = "default"
@@ -102,6 +104,7 @@ class FrontendConfig:
             "api_key_configured": self.is_api_key_configured,
             "api_key_source": self.api_key_source,
             "timeout_seconds": self.timeout_seconds,
+            "upload_timeout_seconds": self.upload_timeout_seconds,
             "health_timeout_seconds": self.health_timeout_seconds,
             "reports_dir": str(self.reports_dir),
         }
@@ -127,6 +130,7 @@ def load_config() -> FrontendConfig:
     raw_url = _get_setting(url_keys)
     raw_key = _get_setting(key_keys) or ""
     raw_timeout = _get_setting(("BACKEND_TIMEOUT_SECONDS",))
+    raw_upload_timeout = _get_setting(("BACKEND_UPLOAD_TIMEOUT_SECONDS",))
     raw_health_timeout = _get_setting(("BACKEND_HEALTH_TIMEOUT_SECONDS",))
     raw_reports_dir = _get_setting(("EVALUATION_REPORTS_DIR",))
 
@@ -134,6 +138,9 @@ def load_config() -> FrontendConfig:
         backend_url=_normalize_backend_url(raw_url),
         api_key=raw_key,
         timeout_seconds=_parse_float(raw_timeout, DEFAULT_TIMEOUT_SECONDS, minimum=1.0),
+        upload_timeout_seconds=_parse_float(
+            raw_upload_timeout, DEFAULT_UPLOAD_TIMEOUT_SECONDS, minimum=1.0
+        ),
         health_timeout_seconds=_parse_float(
             raw_health_timeout, DEFAULT_HEALTH_TIMEOUT_SECONDS, minimum=1.0
         ),

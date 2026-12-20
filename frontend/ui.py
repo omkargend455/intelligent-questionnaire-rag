@@ -26,6 +26,7 @@ def get_configured_client(config: FrontendConfig | None = None) -> BackendAPICli
         base_url=cfg.backend_url,
         api_key=cfg.api_key,
         timeout_seconds=cfg.timeout_seconds,
+        upload_timeout_seconds=cfg.upload_timeout_seconds,
         health_timeout_seconds=cfg.health_timeout_seconds,
     )
 

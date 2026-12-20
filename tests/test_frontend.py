@@ -434,12 +434,22 @@ def test_api_client_timeout_and_connect_error_no_retry() -> None:
 
     c_timeout = BackendAPIClient(
         "http://backend.test",
+        upload_timeout_seconds=600.0,
         transport=httpx.MockTransport(timeout_handler),
     )
     with pytest.raises(BackendAPIError) as exc_t:
         c_timeout.generate_answer("q?")
     assert exc_t.value.kind == "timeout"
+    assert "LLM calls" in exc_t.value.message
     assert calls == 1
+
+    with pytest.raises(BackendAPIError) as exc_u:
+        c_timeout.upload_documents([("big.pdf", b"%PDF-1.4")])
+    assert exc_u.value.kind == "timeout"
+    assert "600s" in exc_u.value.message
+    assert "indexing" in exc_u.value.message
+    assert "LLM calls" not in exc_u.value.message
+    assert calls == 2
 
     def conn_handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("refused")

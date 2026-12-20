@@ -76,6 +76,11 @@ rows = [
         "Source": "env/secrets/default",
     },
     {
+        "Setting": "Document upload timeout (s)",
+        "Value": str(summary["upload_timeout_seconds"]),
+        "Source": "env/secrets/default",
+    },
+    {
         "Setting": "Health probe timeout (s)",
         "Value": str(summary["health_timeout_seconds"]),
         "Source": "env/secrets/default",
@@ -101,7 +106,8 @@ st.markdown(
 
     - `BACKEND_URL` — FastAPI base URL (default: `http://127.0.0.1:8000`)
     - `BACKEND_API_KEY` — Secret key sent in the `X-API-Key` header (never shown here)
-    - `BACKEND_TIMEOUT_SECONDS` — Timeout for document indexing and LLM requests (default: `180`)
+    - `BACKEND_TIMEOUT_SECONDS` — Timeout for LLM generation requests (default: `180`)
+    - `BACKEND_UPLOAD_TIMEOUT_SECONDS` — Timeout for PDF upload and indexing (default: `600`)
     - `BACKEND_HEALTH_TIMEOUT_SECONDS` — Timeout for health probes (default: `10`)
     - `EVALUATION_REPORTS_DIR` — Local directory for existing JSON/CSV benchmark reports
 
