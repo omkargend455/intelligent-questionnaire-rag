@@ -525,3 +525,62 @@ curl http://127.0.0.1:8000/health/live
 curl http://127.0.0.1:8000/health/ready
 ```
 With `API_AUTH_ENABLED=true` and `API_KEY=<secret>`, authorize in Swagger UI (`/docs` → **Authorize** → `X-API-Key`).
+
+## Phase 11 — Streamlit Frontend
+
+A separate multipage Streamlit frontend lives in `frontend/` and communicates strictly with the FastAPI backend over HTTPX (no direct imports of FAISS, Gemini, or LangGraph).
+
+### Implemented Pages
+1. **Dashboard** (`frontend/app_pages/dashboard.py`): Live backend health (`/health`), readiness (`/health/ready`), API version, indexed vector count, workflow overview, and navigation shortcuts.
+2. **Document Management** (`frontend/app_pages/documents.py`): Multiple PDF uploads via `/api/v1/documents/upload` displaying document metadata, page counts, indexing status, added chunks, and skipped duplicates (complete extracted text is collapsed by default).
+3. **Questionnaire Prepopulation** (`frontend/app_pages/questionnaires.py`): Upload `.xlsx` questionnaires, preview parsed questions via `/api/v1/questionnaires/upload`, require explicit confirmation before consuming Gemini quota, populate via `/api/v1/questionnaires/populate`, preview outcomes/citations read-only, and download the original unmodified `.xlsx` bytes.
+4. **Ask AI** (`frontend/app_pages/ask_ai.py`): Single-question interface calling `/api/v1/answers/generate` with optional document ID filtering, answer/citation/sufficiency rendering, and Agentic RAG telemetry (retrieval, generation, partial recovery attempts, LLM calls, and validation status).
+5. **Evaluation Dashboard** (`frontend/app_pages/evaluation.py`): Controlled server-side loader for existing JSON/CSV reports in `evaluation/reports/` with Plotly comparisons of Traditional RAG vs Agentic RAG, mode badges (Offline, Mocked, Live Gemini), sample sizes, and methodology limitations. Never executes live benchmarks automatically.
+6. **Settings** (`frontend/app_pages/settings.py`): Live backend connectivity check and strictly non-sensitive frontend configuration (never displays secrets).
+
+### Frontend Installation (Windows PowerShell)
+Frontend dependencies are maintained separately in `frontend/requirements.txt`:
+
+```powershell
+.\venv\Scripts\Activate.ps1
+pip install -r frontend\requirements.txt
+```
+
+### Frontend Configuration
+Configure via server-side environment variables or `frontend/.streamlit/secrets.toml` (gitignored; copy from `frontend/.streamlit/secrets.toml.example`):
+
+- `BACKEND_URL` — FastAPI base URL (default: `http://127.0.0.1:8000`)
+- `BACKEND_API_KEY` — Secret sent in the `X-API-Key` header when `API_AUTH_ENABLED=true` on the backend (never exposed in the UI or logs)
+- `BACKEND_TIMEOUT_SECONDS` — Request timeout for indexing and LLM endpoints (default: `180`)
+- `BACKEND_HEALTH_TIMEOUT_SECONDS` — Timeout for `/health` and `/health/ready` probes (default: `10`)
+- `EVALUATION_REPORTS_DIR` — Local directory for existing JSON/CSV evaluation reports (default: `evaluation/reports`)
+
+### Running Backend & Frontend Separately
+Start the FastAPI backend in terminal 1:
+
+```powershell
+.\venv\Scripts\Activate.ps1
+uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+Start the Streamlit frontend in terminal 2:
+
+```powershell
+.\venv\Scripts\Activate.ps1
+$env:BACKEND_URL = "http://127.0.0.1:8000"
+$env:BACKEND_API_KEY = "<your-api-key-if-auth-enabled>"
+streamlit run frontend/app.py
+```
+
+### Automated Frontend Tests
+Frontend API-client and UI smoke tests use mocked HTTPX responses and `streamlit.testing.v1.AppTest` (zero live Gemini calls):
+
+```powershell
+.\venv\Scripts\python.exe -m pytest tests\test_frontend.py -v
+.\venv\Scripts\ruff.exe check frontend tests\test_frontend.py
+```
+
+### Current Limitations (Backend Contract)
+- No backend endpoint lists previously indexed documents; Ask AI offers document IDs uploaded during the current session plus manual ID entry.
+- `/api/v1/questionnaires/populate` returns raw `.xlsx` bytes without streaming progress or per-question `workflow_outcome` JSON; provider-error counts in the preview are inferred read-only from error text while preserving unmodified download bytes.
+- No backend endpoint serves evaluation reports or backend-internal configuration over HTTP.

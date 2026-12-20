@@ -10,6 +10,8 @@ venv/
 *.key
 *.cert
 secrets/
+.streamlit/secrets.toml
+frontend/.streamlit/secrets.toml
 
 # Python cache
 __pycache__/
@@ -35,3 +37,5 @@ outputs/
 vector_store/
 *.faiss
 *.log
+
+evaluation/reports/
