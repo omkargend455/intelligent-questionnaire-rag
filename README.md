@@ -127,9 +127,9 @@ Copy-Item .env.example .env
 ```
 
 Configurable ingestion variables:
-- `MAX_UPLOAD_SIZE_BYTES`: Maximum allowed upload size in bytes (default: `10485760` = 10 MB).
+- `MAX_UPLOAD_SIZE_BYTES`: Maximum allowed upload size in bytes (default: `52428800` = 50 MB).
 - `DEFAULT_QUESTION_COLUMN`: Default question column header name to look for (default: `"Question"`).
-- `MAX_PDF_PAGES`: Maximum allowed page count per uploaded PDF document (default: `200`).
+- `MAX_PDF_PAGES`: Maximum allowed page count per uploaded PDF document (default: `1000`).
 
 ### 5. Run Static Analysis & Linter
 
@@ -183,7 +183,7 @@ Once running at `http://127.0.0.1:8000`:
 ### Features & Security Rules
 - **In-Memory Processing**: Uploaded files are streamed in chunks and parsed directly in memory (`io.BytesIO`). No files are saved to disk.
 - **Strict Format Validation**: Only `.xlsx` files are permitted. Files with renamed extensions or corrupted zip/xml contents are rejected with clear HTTP 400 responses.
-- **Upload Size Limits**: Uploads exceeding `MAX_UPLOAD_SIZE_BYTES` (default: 10MB) are rejected immediately with HTTP 413 (Content Too Large).
+- **Upload Size Limits**: Uploads exceeding `MAX_UPLOAD_SIZE_BYTES` (default: 50 MB) are rejected immediately with HTTP 413 (Content Too Large).
 - **Empty File & Empty Sheet Detection**: 0-byte files or blank worksheets are rejected with explicit HTTP 400 errors.
 - **Flexible Column Resolution**:
   - Automatically matches headers matching `"Question"` or common synonyms (`"Questions"`, `"Question Text"`, `"Requirements"`, etc.).
@@ -584,3 +584,100 @@ Frontend API-client and UI smoke tests use mocked HTTPX responses and `streamlit
 - No backend endpoint lists previously indexed documents; Ask AI offers document IDs uploaded during the current session plus manual ID entry.
 - `/api/v1/questionnaires/populate` returns raw `.xlsx` bytes without streaming progress or per-question `workflow_outcome` JSON; provider-error counts in the preview are inferred read-only from error text while preserving unmodified download bytes.
 - No backend endpoint serves evaluation reports or backend-internal configuration over HTTP.
+
+## Phase 12 — Docker Containerization
+
+The application is containerized as two separate services (`backend` and `frontend`) orchestrated by Docker Compose (`compose.yaml`). Both run as unprivileged non-root users (`uid/gid 10001`), drop all Linux capabilities (`cap_drop: [ALL]`), enforce `no-new-privileges`, and bind ports strictly to `127.0.0.1`.
+
+### Prerequisites (Windows)
+- **Docker Desktop for Windows** with WSL 2 backend enabled and Docker Compose v2+ (`docker compose version`).
+- Copy `.env.example` to `.env` and ensure `API_KEY` (non-empty) and `GEMINI_API_KEY` (for live generation) are configured. Never commit `.env`.
+
+### Architecture & Selected Base Image
+- **Base image**: `python:3.13-slim-bookworm` (Debian 12 glibc slim, matching the project's Python 3.13 target).
+- **Backend (`Dockerfile`)**:
+  - Installs CPU-only PyTorch (`https://download.pytorch.org/whl/cpu`) prior to `requirements.txt` so no CUDA/`nvidia-*` GPU packages are pulled.
+  - Installs `libgomp1` for `faiss-cpu` / OpenMP runtime support.
+  - Runs Uvicorn on `0.0.0.0:8000` with **`--workers 1`** and no `--reload` because FAISS directory locks are process-local.
+  - Health check polls `GET /health/ready`.
+- **Frontend (`frontend/Dockerfile`)**:
+  - Installs separate dependencies from `frontend/requirements.txt`.
+  - Runs Streamlit headless on `0.0.0.0:8501` with `enableCORS = true`, `enableXsrfProtection = true`, `showErrorDetails = false`, and `gatherUsageStats = false`.
+  - Connects to FastAPI over the internal Docker bridge network (`BACKEND_URL=http://backend:8000`).
+  - Receives `BACKEND_API_KEY` only — **`GEMINI_API_KEY` is never passed to the frontend container**.
+  - Health check polls `GET /_stcore/health`.
+
+### Environment Variables (`compose.yaml`)
+- Required in `.env` or shell environment:
+  - `API_KEY` — shared secret enforced by `API_AUTH_ENABLED=true` (forwarded as `API_KEY` to `backend` and `BACKEND_API_KEY` to `frontend`).
+- Backend-only (optional defaults shown in `compose.yaml`):
+  - `GEMINI_API_KEY`, `GEMINI_MODEL_NAME`, `GEMINI_THINKING_LEVEL`
+  - `EMBEDDING_MODEL_NAME` (default `sentence-transformers/all-MiniLM-L6-v2`; `EMBEDDING_DEVICE=cpu` forced in Compose)
+  - `RETRIEVAL_TOP_K`, `RETRIEVAL_MIN_SCORE`, `CHUNK_SIZE`, `CHUNK_OVERLAP`
+  - Upload limits and Agentic RAG retry caps
+- Frontend-only:
+  - `BACKEND_TIMEOUT_SECONDS` (default `180`), `BACKEND_HEALTH_TIMEOUT_SECONDS` (default `10`)
+
+### Build, Start, Health, Logs, Restart & Stop (Windows PowerShell)
+```powershell
+# 1. Validate compose.yaml without printing secrets
+docker compose config --quiet
+
+# 2. Build both images
+docker compose build
+
+# 3. Start backend + frontend (frontend waits until backend is healthy)
+docker compose up -d --wait
+
+# 4. Inspect container status and health
+docker compose ps
+
+# 5. Inspect logs
+docker compose logs -f backend
+docker compose logs -f frontend
+
+# 6. Restart services (preserves mounted vector store and HuggingFace cache volume)
+docker compose restart
+
+# 7. Graceful shutdown (preserves named volume and bind-mounted files)
+docker compose down
+```
+
+### Local Access URLs
+- **Streamlit Frontend**: `http://127.0.0.1:8501`
+- **FastAPI Backend**: `http://127.0.0.1:8000`
+- **FastAPI Swagger Docs**: `http://127.0.0.1:8000/docs`
+- **Backend Readiness Probe**: `http://127.0.0.1:8000/health/ready`
+
+### Persistent Storage Architecture
+- `./vector_store:/app/vector_store` (backend, read/write): Bind-mounts the host FAISS index (`index.faiss`) and metadata (`metadata.json`). Existing indices are never silently replaced.
+- `intelligent_questionnaire_rag_hf_cache:/cache/huggingface` (backend, named Docker volume): Persists HuggingFace / SentenceTransformers / PyTorch downloads (`HF_HOME`, `HUGGINGFACE_HUB_CACHE`, `SENTENCE_TRANSFORMERS_HOME`, `TORCH_HOME`).
+- `./evaluation/reports:/app/evaluation/reports:ro` (frontend, read-only): Exposes existing JSON/CSV benchmark reports to the Evaluation Dashboard without write access.
+
+### Backup & Recovery (FAISS Vector Store)
+Always back up both `index.faiss` and `metadata.json` together while the backend is stopped (or before major changes):
+
+```powershell
+# Backup
+$stamp = Get-Date -Format "yyyyMMdd_HHmmss"
+New-Item -ItemType Directory -Force -Path "backups\vector_store_$stamp" | Out-Null
+Copy-Item "vector_store\*" "backups\vector_store_$stamp\" -Force
+
+# Restore
+docker compose stop backend
+Copy-Item "backups\vector_store_<timestamp>\*" "vector_store\" -Force
+docker compose start backend
+```
+
+### Troubleshooting
+- **Port 8000 or 8501 already in use**: Stop any local `uvicorn` / `streamlit` process listening on those ports, or run with a temporary Compose override YAML mapping alternate host ports (`127.0.0.1:18000:8000` / `127.0.0.1:18501:8501`).
+- **`API_KEY must be set` error on Compose startup**: Confirm `.env` exists in the repo root and defines a non-empty `API_KEY`.
+- **401 Unauthorized on protected routes**: Ensure requests include the `X-API-Key` header matching `API_KEY` (`API_AUTH_ENABLED=true` is enforced in Compose).
+- **Backend `unhealthy` on `/health/ready`**: Check `docker compose logs backend`; if `index.faiss` or `metadata.json` is corrupted or mismatched, restore both files from backup.
+- **Slow first query**: The first embedding query downloads `all-MiniLM-L6-v2` into `intelligent_questionnaire_rag_hf_cache`; subsequent restarts reuse the cached model.
+
+### Deployment Limitations
+- **Local/single-host setup only**: Compose binds to `127.0.0.1` without TLS/reverse proxy; do not expose ports publicly without HTTPS termination, WAF/rate limiting, and centralized secret management.
+- **Single Uvicorn worker**: Process-local FAISS `RLock` forbids multi-worker Uvicorn scaling against the same index file.
+- **No automated vector-store migrations or scheduled backups**: Host bind mounts require manual or external backup automation.
+- **Build-time dependency pins**: `requirements.txt` and `frontend/requirements.txt` use range constraints rather than lockfiles, so Linux builds may resolve slightly newer patch/minor releases than Windows `venv`.

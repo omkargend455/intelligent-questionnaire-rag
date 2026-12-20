@@ -273,6 +273,34 @@ def test_oversized_pdf_rejected(client: TestClient, monkeypatch: pytest.MonkeyPa
     assert "exceeds maximum allowed size" in response.json()["detail"]
 
 
+def test_default_upload_limit_allows_pdf_over_10mb(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify default MAX_UPLOAD_SIZE_BYTES is 50 MB and accepts a >10 MB valid PDF."""
+    from app.core.config import Settings
+
+    monkeypatch.delenv("MAX_UPLOAD_SIZE_BYTES", raising=False)
+    default_limit = Settings(_env_file=None).MAX_UPLOAD_SIZE_BYTES
+    assert default_limit == 50 * 1024 * 1024 == 52428800
+    monkeypatch.setattr(settings, "MAX_UPLOAD_SIZE_BYTES", default_limit)
+
+    base_pdf = build_test_pdf(["Large PDF upload verification content above 10 MB."])
+    target_size = 11 * 1024 * 1024  # 11 MB (> 10 MB, < 50 MB)
+    padded_pdf = base_pdf + b"\n%" + (b"0" * (target_size - len(base_pdf)))
+    assert 10 * 1024 * 1024 < len(padded_pdf) < 50 * 1024 * 1024
+
+    response = client.post(
+        "/api/v1/documents/upload",
+        files=[("files", ("large_11mb.pdf", padded_pdf, PDF_MIME))],
+    )
+
+    assert response.status_code == status.HTTP_200_OK
+    payload = response.json()
+    assert payload["indexing_status"] == "indexed"
+    assert payload["added_chunk_count"] >= 1
+
+
 def test_max_page_count_enforced(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     """Verify PDF exceeding MAX_PDF_PAGES returns HTTP 400."""
     monkeypatch.setattr(settings, "MAX_PDF_PAGES", 3)
@@ -286,6 +314,47 @@ def test_max_page_count_enforced(client: TestClient, monkeypatch: pytest.MonkeyP
 
     assert response.status_code == status.HTTP_400_BAD_REQUEST
     assert "exceeding the maximum allowed limit of 3 pages" in response.json()["detail"]
+
+
+def test_default_max_pdf_pages_1000_boundary(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify default MAX_PDF_PAGES is 1000: 1000 pages accepted, 1001 pages rejected."""
+    from app.core.config import Settings
+
+    monkeypatch.delenv("MAX_PDF_PAGES", raising=False)
+    monkeypatch.delenv("MAX_UPLOAD_SIZE_BYTES", raising=False)
+    defaults = Settings(_env_file=None)
+    assert defaults.MAX_PDF_PAGES == 1000
+    assert defaults.MAX_UPLOAD_SIZE_BYTES == 50 * 1024 * 1024
+    monkeypatch.setattr(settings, "MAX_PDF_PAGES", defaults.MAX_PDF_PAGES)
+    monkeypatch.setattr(settings, "MAX_UPLOAD_SIZE_BYTES", defaults.MAX_UPLOAD_SIZE_BYTES)
+
+    def _make_n_page_pdf(n: int) -> bytes:
+        doc = pymupdf.open()
+        try:
+            for _ in range(n):
+                doc.new_page()
+            return doc.tobytes()
+        finally:
+            doc.close()
+
+    pdf_1000 = _make_n_page_pdf(1000)
+    resp_ok = client.post(
+        "/api/v1/documents/upload",
+        files=[("files", ("limit_1000_pages.pdf", pdf_1000, PDF_MIME))],
+    )
+    assert resp_ok.status_code == status.HTTP_200_OK
+    assert resp_ok.json()["documents"][0]["metadata"]["total_pages"] == 1000
+
+    pdf_1001 = _make_n_page_pdf(1001)
+    resp_err = client.post(
+        "/api/v1/documents/upload",
+        files=[("files", ("over_1001_pages.pdf", pdf_1001, PDF_MIME))],
+    )
+    assert resp_err.status_code == status.HTTP_400_BAD_REQUEST
+    assert "exceeding the maximum allowed limit of 1000 pages" in resp_err.json()["detail"]
 
 
 def test_documents_upload_openapi_schema_uses_binary_file_items(client: TestClient) -> None:

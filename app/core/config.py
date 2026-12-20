@@ -23,7 +23,7 @@ class Settings(BaseSettings):
     PORT: int = 8000
 
     # File Upload & Ingestion Constraints
-    MAX_UPLOAD_SIZE_BYTES: int = 10 * 1024 * 1024  # 10 MB
+    MAX_UPLOAD_SIZE_BYTES: int = 50 * 1024 * 1024  # 50 MB
     MAX_UPLOAD_FILES_PER_REQUEST: int = Field(
         default=10,
         ge=1,
@@ -54,7 +54,11 @@ class Settings(BaseSettings):
         description="Maximum character length allowed for a single question string",
     )
     DEFAULT_QUESTION_COLUMN: str = "Question"
-    MAX_PDF_PAGES: int = 200
+    MAX_PDF_PAGES: int = Field(
+        default=1000,
+        ge=1,
+        description="Maximum allowed page count per uploaded PDF document",
+    )
 
     # API Security & CORS Configuration
     API_AUTH_ENABLED: bool = Field(
