@@ -1,7 +1,7 @@
 """Semantic retrieval service connecting embeddings, FAISS indexing, and questions."""
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from app.core.config import settings
@@ -32,6 +32,10 @@ class SemanticRetriever:
         chunks: Sequence[TextChunk],
         persist: bool = False,
         persist_dir: str | Path | None = None,
+        *,
+        max_dir_bytes: int | None = None,
+        min_free_disk_bytes: int | None = None,
+        pre_commit_check: Callable[[], None] | None = None,
     ) -> IndexSummary:
         """Embed and index new TextChunks, skipping chunks already present in the store."""
         if not chunks:
@@ -69,7 +73,12 @@ class SemanticRetriever:
         summary.skipped_duplicates += skipped_duplicates
 
         if persist and summary.total_vectors > 0:
-            self.vector_store.save(directory=persist_dir)
+            self.vector_store.save(
+                directory=persist_dir,
+                max_dir_bytes=max_dir_bytes,
+                min_free_disk_bytes=min_free_disk_bytes,
+                pre_commit_check=pre_commit_check,
+            )
 
         return summary
 

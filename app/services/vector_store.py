@@ -5,7 +5,9 @@ import logging
 import os
 import shutil
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -21,19 +23,42 @@ logger = logging.getLogger("app.services.vector_store")
 INDEX_FILENAME = "index.faiss"
 METADATA_FILENAME = "metadata.json"
 
+@dataclass
+class _DirLockEntry:
+    lock: threading.RLock
+    refs: int = 0
+
+
 _DIR_LOCKS_GUARD = threading.Lock()
-_DIR_LOCKS: dict[Path, threading.RLock] = {}
+_DIR_LOCKS: dict[Path, _DirLockEntry] = {}
 
 
-def get_dir_lock(directory: Path) -> threading.RLock:
-    """Return a process-local reentrant lock scoped to a resolved store directory."""
+@contextmanager
+def acquire_dir_lock(directory: Path) -> Iterator[threading.RLock]:
+    """Acquire a ref-counted per-directory lock and reclaim unused entries safely."""
     resolved = directory.resolve()
     with _DIR_LOCKS_GUARD:
-        lock = _DIR_LOCKS.get(resolved)
-        if lock is None:
-            lock = threading.RLock()
-            _DIR_LOCKS[resolved] = lock
-        return lock
+        entry = _DIR_LOCKS.get(resolved)
+        if entry is None:
+            entry = _DirLockEntry(lock=threading.RLock())
+            _DIR_LOCKS[resolved] = entry
+        entry.refs += 1
+
+    entry.lock.acquire()
+    try:
+        yield entry.lock
+    finally:
+        entry.lock.release()
+        with _DIR_LOCKS_GUARD:
+            entry.refs -= 1
+            if entry.refs <= 0 and _DIR_LOCKS.get(resolved) is entry:
+                del _DIR_LOCKS[resolved]
+
+
+def dir_lock_registry_size() -> int:
+    """Return current number of tracked directory lock entries (for leak tests)."""
+    with _DIR_LOCKS_GUARD:
+        return len(_DIR_LOCKS)
 
 
 class VectorStoreError(Exception):
@@ -225,12 +250,18 @@ class FaissVectorStore:
 
         return results
 
-    def save(self, directory: str | Path | None = None) -> Path:
+    def save(
+        self,
+        directory: str | Path | None = None,
+        *,
+        max_dir_bytes: int | None = None,
+        min_free_disk_bytes: int | None = None,
+        pre_commit_check: Callable[[], None] | None = None,
+    ) -> Path:
         """Persist the FAISS index and JSON metadata consistently with rollback on failure."""
         target_dir = Path(directory) if directory is not None else Path(settings.VECTOR_STORE_DIR)
-        dir_lock = get_dir_lock(target_dir)
 
-        with self._lock, dir_lock:
+        with self._lock, acquire_dir_lock(target_dir):
             if self._index is None or self.total_vectors == 0:
                 raise VectorStoreError("Cannot persist an empty FAISS vector store.")
 
@@ -254,6 +285,29 @@ class FaissVectorStore:
                 tmp_metadata_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
                 if had_existing_index:
                     shutil.copy2(index_path, backup_index_path)
+
+                if max_dir_bytes is not None:
+                    staged_total = 0
+                    with os.scandir(target_dir) as entries:
+                        for entry in entries:
+                            if entry.is_file(follow_symlinks=False):
+                                staged_total += entry.stat(follow_symlinks=False).st_size
+                    if staged_total > max_dir_bytes:
+                        raise VectorStoreError(
+                            f"Staged persistence size ({staged_total} bytes) exceeds "
+                            f"limit ({max_dir_bytes} bytes)."
+                        )
+
+                if min_free_disk_bytes is not None:
+                    free_bytes = shutil.disk_usage(target_dir).free
+                    if free_bytes < min_free_disk_bytes:
+                        raise VectorStoreError(
+                            "Insufficient free disk space remaining to commit vector store."
+                        )
+
+                if pre_commit_check is not None:
+                    pre_commit_check()
+
                 os.replace(tmp_index_path, index_path)
                 index_replaced = True
                 os.replace(tmp_metadata_path, metadata_path)

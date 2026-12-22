@@ -16,12 +16,9 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
-# Create unprivileged runtime user and writable storage/cache directories
+# Create unprivileged runtime user first
 RUN groupadd --system --gid 10001 appgroup \
-    && useradd --system --uid 10001 --gid appgroup --home-dir /home/appuser --create-home appuser \
-    && mkdir -p /app/vector_store /app/uploads /app/outputs \
-                /cache/huggingface/hub /cache/huggingface/sentence_transformers /cache/huggingface/torch \
-    && chown -R appuser:appgroup /app /cache
+    && useradd --system --uid 10001 --gid appgroup --home-dir /home/appuser --create-home appuser
 
 WORKDIR /app
 
@@ -29,6 +26,11 @@ WORKDIR /app
 COPY requirements.txt ./
 RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu "torch>=2.6.0,<3.0.0" \
     && pip install --no-cache-dir -r requirements.txt
+
+# Create writable storage/cache directories after pip install so dir changes keep pip cache intact
+RUN mkdir -p /app/vector_store /app/session_store /app/uploads /app/outputs \
+             /cache/huggingface/hub /cache/huggingface/sentence_transformers /cache/huggingface/torch \
+    && chown -R appuser:appgroup /app /cache
 
 # Copy only backend application source (never .env, vector_store, caches, or tests)
 COPY --chown=appuser:appgroup app ./app

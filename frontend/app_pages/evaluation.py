@@ -313,6 +313,14 @@ def _render_csv_report(df: pd.DataFrame) -> None:
 
 config = get_runtime_config()
 
+if config.session_mode_enabled:
+    st.title("Evaluation dashboard")
+    st.warning(
+        "The Evaluation Dashboard is disabled in public session mode to avoid exposing "
+        "local benchmark artifacts."
+    )
+    st.stop()
+
 st.title("Evaluation dashboard")
 st.caption(
     "Inspect existing Traditional RAG vs Agentic RAG benchmark reports. "

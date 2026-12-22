@@ -1,11 +1,13 @@
 """FastAPI application entrypoint for Intelligent Questionnaire Prepopulation."""
 
+import asyncio
 import logging
 import re
 import uuid
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
+import anyio
 from fastapi import Depends, FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -17,20 +19,95 @@ from app.api.routes import (
     documents_router,
     health_router,
     questionnaires_router,
+    sessions_router,
 )
 from app.core.config import Settings, settings
 from app.core.security import verify_api_key
+from app.services.session_manager import SessionManager, session_manager
 
 logger = logging.getLogger("app")
 _SAFE_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
-    """Application lifespan context manager for startup and shutdown routines."""
-    logger.info("Starting up %s (v%s)...", settings.PROJECT_NAME, settings.VERSION)
-    yield
-    logger.info("Shutting down %s...", settings.PROJECT_NAME)
+async def _session_cleanup_loop(
+    stop_event: asyncio.Event,
+    interval_seconds: float,
+    manager: SessionManager,
+) -> None:
+    """Periodically purge expired sessions without overlapping runs or terminating on errors."""
+    while not stop_event.is_set():
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=interval_seconds)
+            break
+        except TimeoutError:
+            pass
+
+        if stop_event.is_set():
+            break
+
+        try:
+            cleaned, deferred = await anyio.to_thread.run_sync(manager.purge_expired_sessions)
+            if cleaned or deferred:
+                logger.info(
+                    "Session cleanup pass complete (cleaned=%d, deferred_busy=%d).",
+                    len(cleaned),
+                    deferred,
+                )
+        except Exception as exc:
+            logger.error("Session cleanup pass failed (%s).", type(exc).__name__)
+
+
+def _build_lifespan(cfg: Settings):
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
+        """Application lifespan context manager for startup and shutdown routines."""
+        logger.info("Starting up %s (v%s)...", cfg.PROJECT_NAME, cfg.VERSION)
+        stop_event: asyncio.Event | None = None
+        cleanup_task: asyncio.Task[None] | None = None
+        lock_acquired = False
+
+        if cfg.SESSION_MODE_ENABLED:
+            lock_acquired = await anyio.to_thread.run_sync(session_manager.acquire_process_lock)
+            if not lock_acquired:
+                raise RuntimeError(
+                    "Cannot start in session mode: exclusive session storage ownership "
+                    "lock could not be acquired."
+                )
+            try:
+                await anyio.to_thread.run_sync(session_manager.cleanup_orphaned_sessions)
+            except Exception as exc:
+                logger.error("Startup orphan session cleanup failed (%s).", type(exc).__name__)
+            stop_event = asyncio.Event()
+            cleanup_task = asyncio.create_task(
+                _session_cleanup_loop(
+                    stop_event=stop_event,
+                    interval_seconds=cfg.SESSION_CLEANUP_INTERVAL_SECONDS,
+                    manager=session_manager,
+                )
+            )
+            app.state.session_cleanup_task = cleanup_task
+        else:
+            app.state.session_cleanup_task = None
+
+        try:
+            yield
+        finally:
+            if stop_event is not None and cleanup_task is not None:
+                stop_event.set()
+                try:
+                    await asyncio.wait_for(cleanup_task, timeout=5.0)
+                except TimeoutError:
+                    cleanup_task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await cleanup_task
+            if lock_acquired:
+                await anyio.to_thread.run_sync(session_manager.release_process_lock)
+            logger.info("Shutting down %s...", cfg.PROJECT_NAME)
+
+    return lifespan
+
+
+lifespan = _build_lifespan(settings)
 
 
 def create_application(app_settings: Settings | None = None) -> FastAPI:
@@ -43,7 +120,7 @@ def create_application(app_settings: Settings | None = None) -> FastAPI:
         docs_url="/docs" if cfg.docs_enabled else None,
         redoc_url="/redoc" if cfg.docs_enabled else None,
         openapi_url="/openapi.json" if cfg.docs_enabled else None,
-        lifespan=lifespan,
+        lifespan=_build_lifespan(cfg),
     )
 
     # Cross-Origin Resource Sharing (CORS) middleware with restrictive defaults
@@ -53,8 +130,14 @@ def create_application(app_settings: Settings | None = None) -> FastAPI:
         CORSMiddleware,
         allow_origins=allow_origins,
         allow_credentials=allow_creds,
-        allow_methods=["GET", "POST", "OPTIONS"],
-        allow_headers=["Content-Type", "X-API-Key", "X-Request-ID"],
+        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+        allow_headers=[
+            "Content-Type",
+            "X-API-Key",
+            "X-Request-ID",
+            "X-Session-ID",
+            "X-Session-Token",
+        ],
     )
 
     @application.middleware("http")
@@ -140,6 +223,9 @@ def create_application(app_settings: Settings | None = None) -> FastAPI:
     )
     application.include_router(
         answers_router, prefix=cfg.API_V1_STR, dependencies=protected
+    )
+    application.include_router(
+        sessions_router, prefix=cfg.API_V1_STR, dependencies=protected
     )
 
     return application

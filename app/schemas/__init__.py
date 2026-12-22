@@ -32,6 +32,11 @@ from app.schemas.retrieval import (
     RetrievedChunk,
     SourceCitation,
 )
+from app.schemas.session import (
+    SessionCreateResponse,
+    SessionDeleteResponse,
+    SessionInfoResponse,
+)
 
 __all__ = [
     "AnswerCitation",
@@ -55,6 +60,9 @@ __all__ = [
     "QuestionnaireMetadata",
     "QuestionnaireUploadResponse",
     "RetrievedChunk",
+    "SessionCreateResponse",
+    "SessionDeleteResponse",
+    "SessionInfoResponse",
     "SourceCitation",
     "TextChunk",
 ]

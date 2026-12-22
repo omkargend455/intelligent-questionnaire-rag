@@ -57,8 +57,27 @@ async def get_liveness() -> HealthResponse:
         "Verifies local FAISS vector store consistency if present without consuming Gemini quota."
     ),
 )
-async def get_readiness(response: Response) -> dict[str, str | int]:
-    """Check local vector store readiness and consistency."""
+async def get_readiness(response: Response) -> dict[str, object]:
+    """Check readiness without exposing shared corpus state when session mode is enabled."""
+    if settings.SESSION_MODE_ENABLED:
+        return {
+            "status": "ready",
+            "vector_store": "session_isolated",
+            "session_mode": True,
+            "version": settings.VERSION,
+            "limits": {
+                "max_upload_size_bytes": settings.MAX_UPLOAD_SIZE_BYTES,
+                "max_upload_files_per_request": settings.MAX_UPLOAD_FILES_PER_REQUEST,
+                "max_pdf_pages": settings.MAX_PDF_PAGES,
+                "max_questions_per_workbook": settings.MAX_QUESTIONS_PER_WORKBOOK,
+                "max_documents_per_session": settings.MAX_DOCUMENTS_PER_SESSION,
+                "max_vectors_per_session": settings.MAX_VECTORS_PER_SESSION,
+                "max_session_storage_bytes": settings.MAX_SESSION_STORAGE_BYTES,
+                "session_idle_timeout_seconds": settings.SESSION_IDLE_TIMEOUT_SECONDS,
+                "session_max_lifetime_seconds": settings.SESSION_MAX_LIFETIME_SECONDS,
+            },
+        }
+
     store_dir = Path(settings.VECTOR_STORE_DIR)
     index_exists = (store_dir / INDEX_FILENAME).exists()
     metadata_exists = (store_dir / METADATA_FILENAME).exists()

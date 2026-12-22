@@ -58,6 +58,18 @@ def _parse_float(raw: str | None, default: float, *, minimum: float = 1.0) -> fl
     return parsed if parsed >= minimum else default
 
 
+def _parse_bool(raw: str | None, default: bool = False) -> bool:
+    """Parse a boolean environment/secret string safely."""
+    if raw is None:
+        return default
+    normalized = raw.strip().lower()
+    if normalized in {"1", "true", "yes", "on"}:
+        return True
+    if normalized in {"0", "false", "no", "off"}:
+        return False
+    return default
+
+
 def _normalize_backend_url(raw: str | None) -> str:
     """Normalize and validate the configured FastAPI backend URL."""
     url = (raw or DEFAULT_BACKEND_URL).strip().rstrip("/")
@@ -87,8 +99,10 @@ class FrontendConfig:
     upload_timeout_seconds: float = DEFAULT_UPLOAD_TIMEOUT_SECONDS
     health_timeout_seconds: float = DEFAULT_HEALTH_TIMEOUT_SECONDS
     reports_dir: Path = DEFAULT_REPORTS_DIR
+    session_mode_enabled: bool = False
     backend_url_source: str = "default"
     api_key_source: str = "not_configured"
+    session_mode_source: str = "default"
 
     @property
     def is_api_key_configured(self) -> bool:
@@ -103,6 +117,8 @@ class FrontendConfig:
             "auth_header": "X-API-Key",
             "api_key_configured": self.is_api_key_configured,
             "api_key_source": self.api_key_source,
+            "session_mode_enabled": self.session_mode_enabled,
+            "session_mode_source": self.session_mode_source,
             "timeout_seconds": self.timeout_seconds,
             "upload_timeout_seconds": self.upload_timeout_seconds,
             "health_timeout_seconds": self.health_timeout_seconds,
@@ -133,6 +149,8 @@ def load_config() -> FrontendConfig:
     raw_upload_timeout = _get_setting(("BACKEND_UPLOAD_TIMEOUT_SECONDS",))
     raw_health_timeout = _get_setting(("BACKEND_HEALTH_TIMEOUT_SECONDS",))
     raw_reports_dir = _get_setting(("EVALUATION_REPORTS_DIR",))
+    session_mode_keys = ("SESSION_MODE_ENABLED",)
+    raw_session_mode = _get_setting(session_mode_keys)
 
     return FrontendConfig(
         backend_url=_normalize_backend_url(raw_url),
@@ -145,6 +163,8 @@ def load_config() -> FrontendConfig:
             raw_health_timeout, DEFAULT_HEALTH_TIMEOUT_SECONDS, minimum=1.0
         ),
         reports_dir=_resolve_reports_dir(raw_reports_dir),
+        session_mode_enabled=_parse_bool(raw_session_mode, False),
         backend_url_source=_detect_source(url_keys, "default"),
         api_key_source=_detect_source(key_keys, "not_configured"),
+        session_mode_source=_detect_source(session_mode_keys, "default"),
     )

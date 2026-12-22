@@ -125,19 +125,33 @@ async def run_with_concurrency_guard[T](
     *args: Any,
     guard: ConcurrencyGuard | None = None,
     max_concurrent: int | None = None,
+    on_release: Callable[[], None] | None = None,
     **kwargs: Any,
 ) -> T:
     """Run blocking work in a thread while holding a non-queued concurrency permit.
 
-    Permit ownership transfers into the worker thread so async cancellation cannot release
-    the slot prematurely while the blocking operation is still executing.
+    Permit ownership (and any ``on_release`` callback such as a session operation lease)
+    transfers into the worker thread so async cancellation cannot release resources
+    prematurely while blocking work is still executing.
     """
     active_guard = guard or expensive_op_guard
     limit = (
         max_concurrent if max_concurrent is not None else settings.MAX_CONCURRENT_EXPENSIVE_OPS
     )
-    active_guard.acquire_or_reject(limit)
+    try:
+        active_guard.acquire_or_reject(limit)
+    except BaseException:
+        if on_release is not None:
+            on_release()
+        raise
     claimed = False
+
+    def _release_all() -> None:
+        try:
+            active_guard.release()
+        finally:
+            if on_release is not None:
+                on_release()
 
     def _wrapped() -> T:
         nonlocal claimed
@@ -145,11 +159,11 @@ async def run_with_concurrency_guard[T](
         try:
             return func(*args, **kwargs)
         finally:
-            active_guard.release()
+            _release_all()
 
     try:
         return await anyio.to_thread.run_sync(_wrapped)
     except BaseException:
         if not claimed:
-            active_guard.release()
+            _release_all()
         raise

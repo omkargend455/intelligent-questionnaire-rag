@@ -6,16 +6,24 @@ import pandas as pd
 import streamlit as st
 
 from frontend.api_client import XLSX_MEDIA_TYPE, BackendAPIError
+from frontend.session import (
+    ensure_workspace_session,
+    handle_workspace_api_error,
+    has_active_session_credentials,
+    is_session_kb_empty,
+)
 from frontend.ui import (
     compute_sha256_bytes,
     get_configured_client,
+    get_runtime_config,
     read_populated_workbook_preview,
     render_api_error,
     render_correlation_id,
     render_status_badge,
 )
 
-client = get_configured_client()
+config = get_runtime_config()
+client = get_configured_client(config)
 
 st.title("Questionnaire prepopulation")
 st.caption(
@@ -23,12 +31,38 @@ st.caption(
     "without consuming LLM quota, then explicitly confirm before generating answers."
 )
 
+if config.session_mode_enabled and st.session_state.get("workspace_status") == "mismatch":
+    st.error(
+        "Frontend and backend session-mode configurations do not match. "
+        "Refusing to populate questionnaires."
+    )
+    st.stop()
+
+kb_blocked = config.session_mode_enabled and (
+    not has_active_session_credentials() or is_session_kb_empty(config)
+)
+if kb_blocked:
+    if st.session_state.get("workspace_status") == "expired":
+        st.warning(
+            "Your workspace session expired. Upload your PDF documents on "
+            "**Document Management** again before populating a questionnaire."
+        )
+    else:
+        st.info(
+            "Your isolated workspace has no indexed documents yet. "
+            "You can still preview parsed questions below, but you must upload PDFs on "
+            "**Document Management** before generating answers."
+        )
+
+uploader_nonce = int(st.session_state.get("workspace_uploader_nonce", 0))
+xlsx_uploader_key = "xlsx_uploader" if uploader_nonce == 0 else f"xlsx_uploader_{uploader_nonce}"
+
 with st.container(border=True):
     uploaded_xlsx = st.file_uploader(
         "Upload Excel questionnaire (.xlsx)",
         type=["xlsx"],
         accept_multiple_files=False,
-        key="xlsx_uploader",
+        key=xlsx_uploader_key,
     )
 
     opt_col1, opt_col2, opt_col3 = st.columns(3)
@@ -100,23 +134,39 @@ if uploaded_xlsx is not None:
     )
 
     if preview_clicked:
-        with st.spinner("Uploading and parsing questionnaire (zero Gemini calls)..."):
-            try:
-                resp = client.upload_questionnaire(
-                    filename,
-                    file_bytes,
-                    sheet_name=sheet_name or None,
-                    question_column=question_column or None,
-                    has_header=has_header,
-                )
-            except BackendAPIError as exc:
-                render_api_error(exc, context="Questionnaire preview failed")
-            else:
-                st.session_state["questionnaire_preview"] = {
-                    "signature": parse_sig,
-                    "request_id": resp.request_id,
-                    "data": resp.data,
-                }
+        preview_ready = True
+        if config.session_mode_enabled:
+            ws_ok, ws_exc = ensure_workspace_session(
+                config,
+                lambda: get_configured_client(config, include_session=False),
+                create_if_missing=True,
+            )
+            if not ws_ok:
+                if ws_exc is not None:
+                    render_api_error(ws_exc, context="Could not create workspace session")
+                else:
+                    st.error("Could not establish an isolated workspace session.")
+                preview_ready = False
+        if preview_ready:
+            preview_client = get_configured_client(config)
+            with st.spinner("Uploading and parsing questionnaire (zero Gemini calls)..."):
+                try:
+                    resp = preview_client.upload_questionnaire(
+                        filename,
+                        file_bytes,
+                        sheet_name=sheet_name or None,
+                        question_column=question_column or None,
+                        has_header=has_header,
+                    )
+                except BackendAPIError as exc:
+                    handle_workspace_api_error(exc)
+                    render_api_error(exc, context="Questionnaire preview failed")
+                else:
+                    st.session_state["questionnaire_preview"] = {
+                        "signature": parse_sig,
+                        "request_id": resp.request_id,
+                        "data": resp.data,
+                    }
 
     preview_state = st.session_state.get("questionnaire_preview")
     question_count: int | None = None
@@ -203,7 +253,7 @@ if uploaded_xlsx is not None:
             "Generate answers & populate workbook",
             type="primary",
             icon=":material/auto_awesome:",
-            disabled=(not confirmed) or already_run,
+            disabled=(not confirmed) or already_run or kb_blocked,
             key=f"btn_populate_{populate_sig[:12]}",
         )
     with btn_col2:
@@ -223,7 +273,7 @@ if uploaded_xlsx is not None:
             "to explicitly invoke the backend again."
         )
 
-    if populate_clicked and confirmed and not already_run:
+    if populate_clicked and confirmed and not already_run and not kb_blocked:
         with st.spinner(
             "Generating evidence-grounded answers and populating workbook. "
             "This may take time depending on question count and Gemini latency..."
@@ -240,6 +290,7 @@ if uploaded_xlsx is not None:
                     min_score=float(min_score) if min_score is not None else None,
                 )
             except BackendAPIError as exc:
+                handle_workspace_api_error(exc)
                 render_api_error(exc, context="Questionnaire population failed")
             else:
                 preview_df, sheet_used, outcome_counts = read_populated_workbook_preview(

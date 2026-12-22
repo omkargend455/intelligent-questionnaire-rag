@@ -6,21 +6,50 @@ import pandas as pd
 import streamlit as st
 
 from frontend.api_client import BackendAPIError
+from frontend.session import (
+    handle_workspace_api_error,
+    has_active_session_credentials,
+    is_session_kb_empty,
+)
 from frontend.ui import (
     classify_answer_outcome,
     get_configured_client,
+    get_runtime_config,
     render_api_error,
     render_correlation_id,
     render_status_badge,
 )
 
-client = get_configured_client()
+config = get_runtime_config()
+client = get_configured_client(config)
 
 st.title("Ask AI")
 st.caption(
     "Ask an individual questionnaire question against indexed PDF evidence and inspect "
     "citations, validation status, and Agentic RAG workflow telemetry."
 )
+
+if config.session_mode_enabled and st.session_state.get("workspace_status") == "mismatch":
+    st.error(
+        "Frontend and backend session-mode configurations do not match. "
+        "Refusing to run queries."
+    )
+    st.stop()
+
+kb_blocked = config.session_mode_enabled and (
+    not has_active_session_credentials() or is_session_kb_empty(config)
+)
+if kb_blocked:
+    if st.session_state.get("workspace_status") == "expired":
+        st.warning(
+            "Your workspace session expired. Start a new workspace and upload your PDF "
+            "documents on **Document Management** before asking questions."
+        )
+    else:
+        st.info(
+            "Your isolated workspace has no indexed documents yet. "
+            "Upload PDF documents on **Document Management** first."
+        )
 
 known_docs: dict[str, str] = st.session_state.get("known_documents", {})
 
@@ -63,9 +92,10 @@ with st.form("ask_ai_form", border=True):
         "Generate answer",
         type="primary",
         icon=":material/send:",
+        disabled=kb_blocked,
     )
 
-if submitted:
+if submitted and not kb_blocked:
     cleaned_question = question_text.strip()
     if not cleaned_question:
         st.warning("Please enter a question before submitting.")
@@ -84,6 +114,7 @@ if submitted:
                     document_ids=deduped_doc_ids,
                 )
             except BackendAPIError as exc:
+                handle_workspace_api_error(exc)
                 render_api_error(exc, context="Answer generation failed")
             else:
                 record = {

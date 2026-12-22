@@ -36,6 +36,7 @@ coverage.xml
 uploads/
 outputs/
 vector_store/
+session_store/
 *.faiss
 *.log
 

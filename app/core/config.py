@@ -93,11 +93,23 @@ class Settings(BaseSettings):
         le=1000,
         description="Maximum requests per window for POST /api/v1/questionnaires/populate",
     )
+    RATE_LIMIT_PREVIEW_PER_MINUTE: int = Field(
+        default=10,
+        ge=1,
+        le=1000,
+        description="Maximum requests per window for POST /api/v1/questionnaires/upload",
+    )
     RATE_LIMIT_UPLOAD_PER_MINUTE: int = Field(
         default=2,
         ge=1,
         le=1000,
         description="Maximum requests per window for POST /api/v1/documents/upload",
+    )
+    RATE_LIMIT_SESSION_CREATE_PER_MINUTE: int = Field(
+        default=10,
+        ge=1,
+        le=1000,
+        description="Maximum requests per window for POST /api/v1/sessions",
     )
     MAX_CONCURRENT_EXPENSIVE_OPS: int = Field(
         default=2,
@@ -162,6 +174,74 @@ class Settings(BaseSettings):
         ge=1,
         le=256,
         description="Number of chunks processed per embedding batch",
+    )
+
+    # Temporary Isolated Session Management (Phase 13.1 — disabled by default)
+    SESSION_MODE_ENABLED: bool = Field(
+        default=False,
+        description="Enable isolated anonymous session management API endpoints",
+    )
+    SESSION_STORAGE_DIR: str = Field(
+        default="session_store",
+        min_length=1,
+        description="Server-controlled base directory for temporary per-session storage",
+    )
+    SESSION_IDLE_TIMEOUT_SECONDS: int = Field(
+        default=3600,
+        ge=60,
+        le=86400,
+        description="Idle expiry timeout in seconds since last authenticated session activity",
+    )
+    SESSION_MAX_LIFETIME_SECONDS: int = Field(
+        default=14400,
+        ge=60,
+        le=604800,
+        description="Absolute maximum lifetime in seconds since session creation",
+    )
+    MAX_ACTIVE_SESSIONS: int = Field(
+        default=10,
+        ge=1,
+        le=1000,
+        description="Maximum number of concurrently active sessions in this process",
+    )
+    SESSION_CLEANUP_INTERVAL_SECONDS: int = Field(
+        default=300,
+        ge=10,
+        le=86400,
+        description="Configured interval in seconds for future periodic session cleanup",
+    )
+    MAX_DOCUMENTS_PER_SESSION: int = Field(
+        default=5,
+        ge=1,
+        le=100,
+        description="Maximum number of uploaded documents allowed per session",
+    )
+    MAX_VECTORS_PER_SESSION: int = Field(
+        default=5000,
+        ge=1,
+        le=1000000,
+        description="Maximum number of indexed vectors allowed per session",
+    )
+    MAX_CONCURRENT_OPS_PER_SESSION: int = Field(
+        default=1,
+        ge=1,
+        le=16,
+        description="Maximum number of concurrent operations allowed within a single session",
+    )
+    MAX_SESSION_STORAGE_BYTES: int = Field(
+        default=100 * 1024 * 1024,  # 104857600 bytes (100 MB)
+        ge=1024,
+        description="Maximum storage bytes allowed per isolated session directory",
+    )
+    MAX_TOTAL_SESSION_STORAGE_BYTES: int = Field(
+        default=1024 * 1024 * 1024,  # 1073741824 bytes (1 GB)
+        ge=1024,
+        description="Maximum aggregate storage bytes allowed across all session directories",
+    )
+    MIN_FREE_DISK_BYTES: int = Field(
+        default=512 * 1024 * 1024,  # 536870912 bytes (512 MB)
+        ge=1024,
+        description="Minimum free disk bytes required before accepting session creation or writes",
     )
 
     # FAISS Vector Store & Retrieval Configuration
@@ -302,6 +382,17 @@ class Settings(BaseSettings):
             raise ValueError(
                 f"CHUNK_OVERLAP ({self.CHUNK_OVERLAP}) must be strictly smaller than "
                 f"CHUNK_SIZE ({self.CHUNK_SIZE})."
+            )
+        if self.SESSION_IDLE_TIMEOUT_SECONDS > self.SESSION_MAX_LIFETIME_SECONDS:
+            raise ValueError(
+                f"SESSION_IDLE_TIMEOUT_SECONDS ({self.SESSION_IDLE_TIMEOUT_SECONDS}) must not "
+                f"exceed SESSION_MAX_LIFETIME_SECONDS ({self.SESSION_MAX_LIFETIME_SECONDS})."
+            )
+        if self.MAX_SESSION_STORAGE_BYTES > self.MAX_TOTAL_SESSION_STORAGE_BYTES:
+            raise ValueError(
+                f"MAX_SESSION_STORAGE_BYTES ({self.MAX_SESSION_STORAGE_BYTES}) must not "
+                f"exceed MAX_TOTAL_SESSION_STORAGE_BYTES "
+                f"({self.MAX_TOTAL_SESSION_STORAGE_BYTES})."
             )
         return self
 

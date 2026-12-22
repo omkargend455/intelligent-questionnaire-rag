@@ -112,7 +112,12 @@ class GeminiLLMProvider(LLMProvider):
         timeout_ms = max(1000, int(self.timeout_seconds * 1000))
         self._client = genai.Client(
             api_key=self._api_key,
-            http_options=types.HttpOptions(timeout=timeout_ms),
+            # Disable SDK-level transport retries (default 5 in google-genai) so
+            # _invoke_with_retry remains authoritative for backoff and budget accounting.
+            http_options=types.HttpOptions(
+                timeout=timeout_ms,
+                retry_options=types.HttpRetryOptions(attempts=1),
+            ),
         )
         return self._client
 

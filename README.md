@@ -720,3 +720,170 @@ For zero-cost hybrid deployment (Streamlit Community Cloud frontend + Oracle Clo
 - **Process-local state**: Both `SlidingWindowRateLimiter`, `ConcurrencyGuard`, and the FAISS directory lock (`get_dir_lock`) are in-memory and require Uvicorn `--workers 1`. Multi-worker or multi-host scaling requires Redis/external locking or edge rate limiting.
 - **Shared read corpus & no delete endpoint**: Even with `DEMO_MODE=true` blocking public writes, all authorized viewers query the same vector store, and there is no HTTP endpoint to list or delete indexed documents.
 - **Remaining deployment blockers**: Public HTTPS reverse proxy/tunnel in front of `127.0.0.1:8000`, edge-level rate limiting/WAF, host `10001:10001` ownership on `./vector_store`, and viewer restriction on Streamlit Community Cloud if using a single shared Gemini quota.
+
+## Phase 13.1 — Secure Session Management Foundation
+
+Prepares the backend for isolated anonymous multi-user sessions without changing existing RAG, FAISS, or Streamlit behavior. **Disabled by default** (`SESSION_MODE_ENABLED=false`) until session-aware indexing/retrieval and frontend integration land in subsequent phases.
+
+### Endpoints (require `SESSION_MODE_ENABLED=true` and `X-API-Key` when `API_AUTH_ENABLED=true`)
+- `POST /api/v1/sessions` (`201 Created`): Creates a session with a random `sess_<32-hex>` ID, returns a high-entropy `session_token` **once at creation** (only its SHA-256 hash is stored), and creates a dedicated directory under `SESSION_STORAGE_DIR`. Rate-limited via `RATE_LIMIT_SESSION_CREATE_PER_MINUTE`.
+- `GET /api/v1/sessions/current` (`200 OK`): Requires both `X-Session-ID` and `X-Session-Token`; returns metadata without the secret token and refreshes idle activity.
+- `DELETE /api/v1/sessions/current` (`200 OK`): Requires both `X-Session-ID` and `X-Session-Token`; returns `409 Conflict` if an active operation lease is held, otherwise invalidates the session immediately and removes its storage directory.
+
+### Key Configuration
+- `SESSION_MODE_ENABLED=false` (returns `404` for `/api/v1/sessions*` when disabled)
+- `SESSION_STORAGE_DIR="session_store"` (gitignored and dockerignored; validated to never overlap `VECTOR_STORE_DIR`)
+- `SESSION_IDLE_TIMEOUT_SECONDS=3600`, `SESSION_MAX_LIFETIME_SECONDS=14400` (`idle <= max`)
+- `MAX_ACTIVE_SESSIONS=10`, `SESSION_CLEANUP_INTERVAL_SECONDS=300`
+- `MAX_DOCUMENTS_PER_SESSION=5`, `MAX_VECTORS_PER_SESSION=5000`, `MAX_CONCURRENT_OPS_PER_SESSION=1`
+- `RATE_LIMIT_SESSION_CREATE_PER_MINUTE=10` (applied when `RATE_LIMIT_ENABLED=true`)
+
+### Security & Architecture Limitations
+- **In-memory, single-worker registry**: Session state and locks live in process memory and require Uvicorn `--workers 1`. Server restarts drop all active session records (orphaned directories are not reused).
+- **No automatic background cleanup yet**: Expired sessions without active operation leases are lazily reclaimed when `MAX_ACTIVE_SESSIONS` is reached or via `SessionManager.purge_expired_sessions()`; periodic cleanup is deferred to a later phase.
+- **No RAG/FAISS/UI integration yet**: Existing `vector_store/`, retrieval, answer generation, and Streamlit frontend remain completely unchanged.
+
+## Phase 13.2 — Session-Specific FAISS Storage
+
+Adds isolated per-session FAISS indexing while keeping `SESSION_MODE_ENABLED=false` by default.
+
+### Storage Isolation & Resolver (`app/services/storage_resolver.py`)
+- When `SESSION_MODE_ENABLED=false`: existing shared `VECTOR_STORE_DIR` behavior is preserved.
+- When `SESSION_MODE_ENABLED=true`:
+  - `POST /api/v1/documents/upload` requires both `X-API-Key` (when `API_AUTH_ENABLED=true`) and valid `X-Session-ID` + `X-Session-Token`. It indexes exclusively into the authenticated session's dedicated directory under `SESSION_STORAGE_DIR` and never falls back to `VECTOR_STORE_DIR`.
+  - `DEMO_MODE` blocks only shared storage when session mode is off; when session mode is on, `ADMIN_API_KEY` cannot bypass session credentials.
+  - Shared-corpus retrieval/generation endpoints (`POST /api/v1/answers/generate`, `POST /api/v1/questionnaires/populate`) **fail closed** (`403 Forbidden`) until session-aware retrieval lands in a later phase.
+  - `GET /health/ready` reports `{"status": "ready", "vector_store": "session_isolated"}` without requiring or exposing the shared global `VECTOR_STORE_DIR`.
+
+### Per-Session Limits & Duplicate Handling
+- Inside the session's per-directory lock, projected document and vector counts are checked **before embedding**:
+  - `MAX_DOCUMENTS_PER_SESSION=5`
+  - `MAX_VECTORS_PER_SESSION=5000`
+  - Existing per-file size, PDF page, and per-request file-count limits remain enforced.
+- Re-uploading an already-indexed document produces zero new chunks (`already_indexed`) and does **not** count against document or vector limits.
+- Over-limit uploads return `400 Bad Request` without modifying the session index or calling the embedding provider.
+- Failed embedding or persistence preserves the prior consistent index via existing backup/rollback.
+
+### Session Knowledge Base Status
+- `GET /api/v1/sessions/current` now includes `knowledge_base_initialized`, `document_count`, and `vector_count` read under the session's directory lock without exposing raw paths, tokens, or document contents.
+
+### Intermediate Limitations
+- Retrieval, answer generation, questionnaire population, and Streamlit UI are **not** yet session-aware; do not enable `SESSION_MODE_ENABLED=true` in public production yet.
+- Automatic background cleanup of expired sessions is deferred to a later phase.
+
+## Phase 13.3 — Session-Aware Traditional and Agentic RAG
+
+Connects authenticated session-specific FAISS stores to retrieval, answer generation, and Excel questionnaire population while preserving `SESSION_MODE_ENABLED=false` defaults and existing non-session behavior.
+
+### Session-Aware RAG Endpoints (when `SESSION_MODE_ENABLED=true`)
+- `POST /api/v1/answers/generate`: Requires `X-API-Key` (when `API_AUTH_ENABLED=true`) plus valid `X-Session-ID` and `X-Session-Token`. Loads **only** the authenticated session's FAISS store into a fresh `SemanticRetriever` so initial retrieval, adaptive query rewriting, validation retries, and partial-answer recovery all stay strictly inside that session.
+- `POST /api/v1/questionnaires/populate`: Same authentication guarantees. Resolves the session store and acquires **one** operation lease plus global concurrency permit for the full workbook (no nested per-question leases), preserving workbook formatting, question limits, and `MAX_LLM_CALLS_PER_WORKBOOK`.
+- `ADMIN_API_KEY` cannot bypass session credentials on either endpoint.
+
+### Empty vs Corrupted Session Knowledge Base Handling
+- **Empty / uninitialized session KB**: Returns `400 Bad Request` (`"Session knowledge base is empty. Upload and index PDF documents first."`) without querying `VECTOR_STORE_DIR`, calling embeddings, or invoking Gemini.
+- **Corrupted / unreadable session KB**: Returns `500 Internal Server Error` (`"Session knowledge base is corrupted or unreadable."`) without exposing filesystem paths or falling back to shared storage.
+
+### Isolation Guarantees & Limitations
+- Only the stateless HuggingFace embedding model weights are cached globally; zero vector-store or retriever instances are shared across requests or sessions.
+- Both the session operation lease and global concurrency permit transfer into the worker thread so coroutine cancellation never releases either prematurely; `DELETE /api/v1/sessions/current` returns `409 Conflict` while answer generation or workbook population is active.
+- Process-local registry/locks still require Uvicorn `--workers 1`; automatic background cleanup and Streamlit frontend session integration remain deferred. Keep `SESSION_MODE_ENABLED=false` in public production until those land.
+
+## Phase 13.4 — Automatic Session Cleanup & Storage Protection
+
+Adds lifecycle cleanup, safe orphan removal on restart, storage quotas with reservations, and ref-counted directory lock cleanup while keeping `SESSION_MODE_ENABLED=false` by default.
+
+### Automatic Cleanup & Startup Orphan Handling
+- When `SESSION_MODE_ENABLED=true`, FastAPI lifespan:
+  1. Acquires an exclusive non-blocking OS lock file (`.session_manager.lock`) inside `SESSION_STORAGE_DIR` (uses `fcntl.flock` on POSIX, `msvcrt.locking` on Windows).
+  2. Cleans up orphaned `sess_<32-hex>` directories **only** if that lock was acquired (never touches symlinks, unrelated files/dirs, or `VECTOR_STORE_DIR`).
+  3. Starts a sequential background cleanup task running `purge_expired_sessions()` every `SESSION_CLEANUP_INTERVAL_SECONDS` outside the event loop, surviving cleanup errors, deferring leased sessions, retrying failed deletions via a bounded pending-cleanup queue, and shutting down cleanly on termination.
+- When `SESSION_MODE_ENABLED=false`, no lock file, orphan scan, or background cleanup task is started.
+- **Restart behavior**: Backend restarts invalidate all temporary in-memory sessions. `/app/session_store` is intentionally pre-created in `Dockerfile` (owned by `appuser:appgroup`, `10001:10001`) using **ephemeral container storage** (no persistent host bind mount by default in `compose.yaml`) because sessions are temporary by design.
+
+### Storage Resource Limits & Reservations
+- `MAX_SESSION_STORAGE_BYTES=104857600` (100 MB per session; `413` on breach)
+- `MAX_TOTAL_SESSION_STORAGE_BYTES=1073741824` (1 GB aggregate across live, orphaned, and pending-cleanup dirs; `507` on breach)
+- `MIN_FREE_DISK_BYTES=536870912` (512 MB free-space floor; `507` on breach)
+- Storage accounting scans without following symlinks and includes FAISS indexes, metadata, `.tmp`, and `.bak` files.
+- Projected storage is atomically reserved before embedding (released on success, failure, global `503`, and cancellation), and `FaissVectorStore.save()` verifies actual staged persistence size before committing `os.replace(...)`.
+- Unused per-directory FAISS locks are reclaimed via reference counting (`acquire_dir_lock`) to avoid unbounded lock-registry growth.
+
+### Remaining Operational Protections & Blockers
+- **Separate edge/OS layers required**: In-app limits do not replace filesystem quotas or reverse-proxy request-body size limits (`client_max_body_size` / Caddy `request_body max_size`), because Starlette spools `multipart/form-data` bodies before endpoint validation.
+- **SDK-level retry uncertainty**: `google-genai` transport-level HTTP retries should still be paired with hard Google AI Studio / Cloud Billing daily quota caps.
+- **Shared API key & single worker**: Global per-endpoint rate limits do not provide per-user isolation behind Streamlit's shared key; single-worker (`--workers 1`) limitation remains.
+- **Frontend integration pending**: Keep `SESSION_MODE_ENABLED=false` in public production until Streamlit session integration and final security verification are complete.
+
+## Phase 13.5 — Streamlit Session Integration
+
+Integrates the multipage Streamlit frontend with the backend temporary session lifecycle while preserving existing non-session local development behavior. **`SESSION_MODE_ENABLED` remains `false` by default** across `.env.example`, `.env.production.example`, `compose.yaml`, `frontend/config.py`, and `frontend/.streamlit/secrets.toml.example`.
+
+### Session Lifecycle & Isolation (`frontend/session.py`)
+- Session credentials (`workspace_session_id`, `workspace_session_token`) live strictly in each browser user's server-side `st.session_state` — never in module globals, shared Streamlit caches (`@st.cache_data` / `@st.cache_resource`), query parameters, URLs, logs, or persistent files.
+- `BackendAPIClient` attaches `X-Session-ID` and `X-Session-Token` per request via fresh `httpx.Client` instances (zero shared mutable headers) on session status, session deletion, document upload, answer generation, and questionnaire population. Public health probes omit both `X-API-Key` and session headers.
+- Sessions are created **lazily** (when starting a workspace or uploading PDFs) with zero automatic retries on creation, upload, answer generation, or workbook population.
+- **Fail-closed compatibility check**: Frontend compares `SESSION_MODE_ENABLED` against backend `GET /health/ready` (`session_mode` / `vector_store == "session_isolated"`). Mismatches refuse to proceed and never silently downgrade to shared-corpus mode.
+- **Idle-expiry safe**: The frontend never background-polls `GET /api/v1/sessions/current`. Status refreshes only on explicit user action or after successful uploads.
+
+### UI Changes in Session Mode
+- **Sidebar Workspace controls**: Status badge, doc/vector counts, expiry timestamp, manual refresh, confirmed **Clear workspace** (`DELETE /api/v1/sessions/current`), and **Start new workspace**. Active operations returning `409 Conflict` keep credentials intact without claiming backend deletion; transient outages (`503`/timeout/connection) preserve credentials for later retry.
+- **Document Management**: Displays an honest temporary-workspace privacy notice before upload, shows backend-reported public limits from `/health/ready`, deduplicates repeated upload batches across reruns, resets uploader widgets via nonce on workspace clear/expiry, and syncs/refreshes session KB status after indexing.
+- **Ask AI & Questionnaire Prepopulation**: Disable generation/population when the session knowledge base is empty, keep results and downloaded `.xlsx` bytes strictly in `st.session_state`, and clear stale private state on `401` session expiry (without clearing credentials on `BACKEND_API_KEY` `401` failures).
+- **Public Deployment Restrictions**: In session mode, the Evaluation Dashboard is hidden from navigation and guarded at page load, and internal backend URLs / local evaluation report paths are omitted from the UI. `GEMINI_API_KEY` is never passed to the frontend.
+
+### Error Handling
+- Standardized handling covers `400`, `401` (distinguishing `session_auth` vs backend `auth`), `403`, `409`, `413`, `429` (displays `Retry-After`), `500`, `503` (displays `Retry-After`, preserves session), and `507` (storage capacity exhausted).
+
+### Isolated Local Manual Testing (Keep Default `false` in Production)
+```powershell
+# Terminal 1 — FastAPI backend (use a separate local session_store/)
+$env:SESSION_MODE_ENABLED = "true"
+$env:API_AUTH_ENABLED = "true"
+$env:API_KEY = "<local-test-api-key>"
+.\venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
+
+# Terminal 2 — Streamlit frontend (no GEMINI_API_KEY)
+$env:SESSION_MODE_ENABLED = "true"
+$env:BACKEND_URL = "http://127.0.0.1:8000"
+$env:BACKEND_API_KEY = "<local-test-api-key>"
+.\venv\Scripts\streamlit.exe run frontend/app.py
+```
+
+### Remaining Blockers Before Public Session Mode
+- Complete Phases 13.6 and 13.7 (end-to-end session security verification, cloud deployment hardening, TLS reverse proxy / body-size limits, and Gemini billing/quota caps).
+- Known backend contract limits remain: Ask AI runs the backend Agentic RAG endpoint (`POST /api/v1/answers/generate`) with no separate Traditional RAG HTTP route; single-worker (`--workers 1`) in-memory session registry; and no historical document listing endpoint.
+
+## Phase 13.6 & 13.7 — Final Hardening, Multi-User Verification & Deployment Requirements
+
+### Summary of Completed Session Architecture
+- **Optional isolated multi-user mode** (`SESSION_MODE_ENABLED=false` by default across `.env.example`, `.env.production.example`, `compose.yaml`, `frontend/config.py`, and `frontend/.streamlit/secrets.toml.example`).
+- **Session lifecycle & storage**: Cryptographically random `sess_<32-hex>` IDs, SHA-256-hashed high-entropy tokens verified via constant-time `secrets.compare_digest`, dedicated per-session FAISS indexes/metadata under `SESSION_STORAGE_DIR`, exclusive OS lock (`.session_manager.lock` — backend **fails fast** on startup if unavailable in session mode), startup orphan cleanup preserving unrelated directories, and periodic sequential cleanup deferring leased sessions.
+- **Endpoints protected in session mode**:
+  - `POST /api/v1/sessions` (rate-limited via `RATE_LIMIT_SESSION_CREATE_PER_MINUTE`)
+  - `GET /api/v1/sessions/current` (KB counts, re-verified against concurrent deletion)
+  - `DELETE /api/v1/sessions/current` (`409` while leased)
+  - `POST /api/v1/documents/upload` (per-session limits, projected reservations, pre-commit aggregate storage verification)
+  - `POST /api/v1/questionnaires/upload` (**Phase 13.7**: requires valid session auth even when KB is empty, dedicated `RATE_LIMIT_PREVIEW_PER_MINUTE=10`, protected by global concurrency guard + operation lease)
+  - `POST /api/v1/answers/generate` & `POST /api/v1/questionnaires/populate` (**Phase 13.7**: session lease acquired **before** reading `.xlsx` bytes or loading FAISS; FAISS loading executes inside the lease and global concurrency guard)
+- **Authoritative Gemini retry accounting (Phase 13.7)**: `GeminiLLMProvider` configures `google-genai` `HttpOptions(retry_options=HttpRetryOptions(attempts=1))` to disable the SDK's default 5 transport retries so application-level exponential backoff and workbook LLM budgets (`MAX_LLM_CALLS_PER_WORKBOOK`) remain authoritative.
+- **Docker & dependency hygiene (Phase 13.7)**: Removed unused legacy `get_dir_lock()`, tightened `google-genai>=1.75.0,<2.0.0` (platform-neutral range), and moved storage directory creation after `pip install` in `Dockerfile` so storage changes preserve the cached CPU PyTorch layer.
+
+### Privacy & External Processing Notice
+- Uploaded documents reside only inside temporary server-side session directories and expire on inactivity (`SESSION_IDLE_TIMEOUT_SECONDS`), maximum lifetime (`SESSION_MAX_LIFETIME_SECONDS`), manual workspace reset, or backend restart.
+- Relevant document excerpts and questions are sent to Google Gemini for answer generation. Clearing a workspace removes temporary backend storage only; it does not guarantee deletion of data already processed by external providers.
+
+### Known Application Limitations
+- **Single-worker process-local state**: In-memory session registry, directory locks, rate limiters, and concurrency guards require Uvicorn `--workers 1`. Restarts invalidate all active temporary sessions.
+- **Semantic retrieval threshold (`0.250`)**: Preserved intentionally. Standalone synthetic marker tokens (e.g., querying an exact arbitrary code with no semantic context) may score below `AGENT_MIN_EVIDENCE_SCORE=0.250` and abstain; contextual compliance questions retrieve accurately.
+- **Legacy shared corpus endpoints**: Disabled in session mode (`vector_store: "session_isolated"` on `/health/ready`); `ADMIN_API_KEY` cannot bypass session isolation.
+- **No separate Traditional RAG HTTP route**: Ask AI invokes the backend Agentic RAG workflow (`POST /api/v1/answers/generate`).
+
+### Infrastructure Requirements Still Required Before Public Deployment
+These protections live outside the FastAPI/Streamlit codebase and **must** be configured before exposing the app publicly:
+- **HTTPS reverse proxy**: Terminate TLS in front of `127.0.0.1:8000` (e.g., Caddy, Nginx, or Cloudflare Tunnel).
+- **Aggregate request-body size limits**: Configure proxy limits (`client_max_body_size` / `request_body max_size`) because Starlette spools `multipart/form-data` bodies before route validation.
+- **Edge rate limiting & anonymous abuse protection**: In-app rate limits are global per endpoint under Streamlit's shared `API_KEY` and do not isolate individual client IPs.
+- **OS/filesystem quotas**: Complement in-app storage reservations and pre-commit checks for temporary upload spooling and peak staging copies (up to ~3× an existing index size during save).
+- **Gemini quota caps**: Billing alerts alone are **not** hard spending caps; configure strict quota limits in Google AI Studio / Cloud Console.
+- **Actual ARM64 deployment verification**: Backend and frontend Docker builds have been verified on Linux AMD64 locally; native ARM64 (`VM.Standard.A1.Flex`) build and runtime verification remain to be performed on the target Oracle host.

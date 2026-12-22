@@ -12,6 +12,12 @@ import streamlit as st
 
 from frontend.api_client import BackendAPIClient, BackendAPIError
 from frontend.config import FrontendConfig, load_config
+from frontend.session import (
+    delete_workspace_session,
+    get_session_credentials,
+    has_active_session_credentials,
+    refresh_workspace_status,
+)
 
 
 def get_runtime_config() -> FrontendConfig:
@@ -19,12 +25,23 @@ def get_runtime_config() -> FrontendConfig:
     return load_config()
 
 
-def get_configured_client(config: FrontendConfig | None = None) -> BackendAPIClient:
-    """Construct a reusable BackendAPIClient from server-side configuration."""
+def get_configured_client(
+    config: FrontendConfig | None = None,
+    *,
+    include_session: bool = True,
+) -> BackendAPIClient:
+    """Construct a fresh BackendAPIClient using current user's server-side session_state."""
     cfg = config or get_runtime_config()
+    sid, tok = (
+        get_session_credentials()
+        if (include_session and cfg.session_mode_enabled)
+        else ("", "")
+    )
     return BackendAPIClient(
         base_url=cfg.backend_url,
         api_key=cfg.api_key,
+        session_id=sid,
+        session_token=tok,
         timeout_seconds=cfg.timeout_seconds,
         upload_timeout_seconds=cfg.upload_timeout_seconds,
         health_timeout_seconds=cfg.health_timeout_seconds,
@@ -50,6 +67,10 @@ OUTCOME_META: dict[str, tuple[str, str, str]] = {
     "ready": ("Ready", "green", "#16A34A"),
     "not_ready": ("Not Ready", "red", "#DC2626"),
     "loaded": ("Loaded", "green", "#16A34A"),
+    "session_isolated": ("Session Isolated", "blue", "#2563EB"),
+    "active": ("Active", "green", "#16A34A"),
+    "expired": ("Expired", "orange", "#D97706"),
+    "mismatch": ("Config Mismatch", "red", "#DC2626"),
     "uninitialized": ("Uninitialized", "orange", "#D97706"),
     "corrupted_or_inconsistent": ("Corrupted / Inconsistent", "red", "#DC2626"),
 }
@@ -121,18 +142,50 @@ def render_api_error(exc: BackendAPIError, *, context: str = "Request failed") -
 
     with st.container(border=True):
         st.error(f"**{' · '.join(title_parts)}**\n\n{exc.message}")
-        if exc.kind == "auth":
+        if exc.retry_after:
+            st.caption(f"Retry-After: `{exc.retry_after}s`")
+        if exc.kind == "session_auth":
             st.info(
-                "Configure `BACKEND_API_KEY` as a server-side environment variable or in "
-                "`frontend/.streamlit/secrets.toml` (never commit secrets)."
+                "Your temporary workspace session has expired or is invalid. "
+                "Local private workspace data has been cleared. Start a new workspace "
+                "and re-upload documents before running queries."
+            )
+        elif exc.kind == "auth":
+            st.info(
+                "Backend API authentication failed. Configure `BACKEND_API_KEY` as a "
+                "server-side environment variable or in Streamlit secrets."
+            )
+        elif exc.kind == "forbidden":
+            st.info("This operation is disabled by backend policy.")
+        elif exc.kind == "conflict":
+            st.info(
+                "Another operation is still active in this workspace. "
+                "Wait for it to finish before retrying."
+            )
+        elif exc.kind == "storage_full":
+            st.info(
+                "Temporary workspace storage capacity or free disk space is currently exhausted. "
+                "Clear your workspace or retry after expired sessions are cleaned up."
             )
         elif exc.kind == "rate_limit":
+            wait_hint = f" Wait at least `{exc.retry_after}s`." if exc.retry_after else ""
             st.info(
-                "Automatic retries are disabled to protect API quota. "
-                "Wait before submitting again."
+                "Automatic retries are disabled to protect API quota."
+                + wait_hint
+                + " Retry manually later."
+            )
+        elif exc.kind == "unavailable":
+            wait_hint = f" Retry after `{exc.retry_after}s`." if exc.retry_after else ""
+            st.info(
+                "Backend is busy or temporarily unavailable."
+                + wait_hint
+                + " Existing session credentials were preserved."
             )
         elif exc.kind == "connection":
-            st.info("Ensure the FastAPI server is running and check the Settings page.")
+            st.info(
+                "Could not reach the FastAPI server. Existing session credentials "
+                "were preserved for retry."
+            )
         if exc.validation_errors:
             with st.expander("Validation details"):
                 for err in exc.validation_errors:
@@ -244,6 +297,102 @@ def read_populated_workbook_preview(
     return df, selected_sheet, counts
 
 
+def render_privacy_notice() -> None:
+    """Display concise, honest data-handling notice before document upload in session mode."""
+    st.info(
+        "**Temporary Workspace Privacy Notice**\n\n"
+        "- Uploaded documents are processed inside a temporary, isolated workspace that expires "
+        "after configured inactivity or maximum lifetime.\n"
+        "- Backend restarts invalidate temporary sessions.\n"
+        "- Relevant document excerpts and your questions may be sent to Google Gemini for answer "
+        "generation.\n"
+        "- Upload only documents you are authorized to process, and avoid confidential or "
+        "sensitive material unless you understand and accept applicable provider data-handling "
+        "terms.\n"
+        "- Clearing your workspace deletes temporary backend storage, but does not imply "
+        "deletion of data already processed by external providers."
+    )
+
+
+def render_workspace_sidebar(config: FrontendConfig) -> None:
+    """Render per-user session status and confirmed Clear Workspace controls in sidebar."""
+    if not config.session_mode_enabled:
+        return
+
+    st.divider()
+    st.markdown("#### Workspace")
+    status = str(st.session_state.get("workspace_status") or "none")
+    info = st.session_state.get("workspace_session_info")
+    render_status_badge(status if has_active_session_credentials() else status)
+
+    if has_active_session_credentials() and isinstance(info, dict):
+        st.caption(
+            f"Docs: **{info.get('document_count', 0)}** · "
+            f"Vectors: **{info.get('vector_count', 0)}**"
+        )
+        if info.get("expires_at"):
+            st.caption(f"Expires: `{str(info['expires_at'])[:19]} UTC`")
+        if st.button(
+            "Refresh workspace",
+            icon=":material/refresh:",
+            width="stretch",
+            key="sidebar_refresh_ws",
+        ):
+            try:
+                refresh_workspace_status(get_configured_client(config))
+            except BackendAPIError as exc:
+                if exc.kind == "session_auth":
+                    from frontend.session import clear_private_workspace_state
+
+                    clear_private_workspace_state(mark_expired=True)
+                st.sidebar.warning(exc.message)
+            else:
+                st.rerun()
+
+        confirm_clear = st.checkbox(
+            "Confirm delete workspace",
+            value=False,
+            key="sidebar_confirm_clear_ws",
+        )
+        if st.button(
+            "Clear workspace",
+            icon=":material/delete_outline:",
+            width="stretch",
+            disabled=not confirm_clear,
+            key="sidebar_clear_ws",
+        ):
+            outcome, message = delete_workspace_session(get_configured_client(config))
+            if outcome in {"deleted", "expired"}:
+                st.session_state["workspace_flash_msg"] = message
+                st.rerun()
+            else:
+                st.sidebar.warning(message)
+    else:
+        if status == "expired":
+            st.caption("Session expired. Start a new workspace and re-upload documents.")
+        if st.button(
+            "Start new workspace",
+            icon=":material/add_box:",
+            width="stretch",
+            key="sidebar_start_ws",
+        ):
+            from frontend.session import ensure_workspace_session
+
+            ok, exc = ensure_workspace_session(
+                config,
+                lambda: get_configured_client(config, include_session=False),
+                create_if_missing=True,
+            )
+            if ok:
+                st.rerun()
+            elif exc is not None:
+                st.sidebar.error(exc.message)
+
+    flash = st.session_state.pop("workspace_flash_msg", None)
+    if flash:
+        st.sidebar.success(flash)
+
+
 def init_session_state() -> None:
     """Initialize expected session-state containers once per browser session."""
     defaults: dict[str, Any] = {
@@ -255,6 +404,13 @@ def init_session_state() -> None:
         "active_populated_sig": None,
         "ask_ai_result": None,
         "ask_ai_history": [],
+        "workspace_session_id": None,
+        "workspace_session_token": None,
+        "workspace_session_info": None,
+        "workspace_status": "none",
+        "workspace_uploader_nonce": 0,
+        "workspace_last_upload_sig": None,
+        "backend_public_limits": None,
     }
     for key, default_val in defaults.items():
         if key not in st.session_state:

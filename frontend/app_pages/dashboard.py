@@ -5,6 +5,10 @@ from __future__ import annotations
 import streamlit as st
 
 from frontend.api_client import BackendAPIError
+from frontend.session import (
+    check_session_mode_compatibility,
+    has_active_session_credentials,
+)
 from frontend.ui import (
     get_configured_client,
     get_runtime_config,
@@ -50,8 +54,14 @@ with st.spinner("Checking backend health and readiness..."):
 
 if probe_error is not None:
     render_api_error(probe_error, context="Backend unreachable")
-    st.info(f"Configured backend URL: `{config.backend_url}`")
+    if not config.session_mode_enabled:
+        st.info(f"Configured backend URL: `{config.backend_url}`")
 else:
+    compat_ok, compat_msg = check_session_mode_compatibility(config, ready_data)
+    if not compat_ok:
+        st.error(compat_msg)
+        st.stop()
+
     api_status = str(health_data.get("status", "unknown")) if health_data else "unknown"
     api_version = str(
         (health_data or {}).get("version") or (ready_data or {}).get("version") or "—"
@@ -62,9 +72,23 @@ else:
         str((ready_data or {}).get("vector_store", "unknown")) if ready_data else "unknown"
     )
     raw_total_vectors = (ready_data or {}).get("total_vectors")
-    total_vectors_display = (
-        f"{int(raw_total_vectors):,}" if isinstance(raw_total_vectors, int) else "N/A"
-    )
+    ws_info = st.session_state.get("workspace_session_info")
+    if config.session_mode_enabled:
+        if has_active_session_credentials() and isinstance(ws_info, dict):
+            session_vectors = int(ws_info.get("vector_count", 0))
+            total_vectors_display = f"{session_vectors:,}"
+            kb_caption = (
+                f"Docs: **{ws_info.get('document_count', 0)}** · "
+                f"KB: **{'Initialized' if ws_info.get('knowledge_base_initialized') else 'Empty'}**"
+            )
+        else:
+            total_vectors_display = "0"
+            kb_caption = "No active workspace"
+    else:
+        total_vectors_display = (
+            f"{int(raw_total_vectors):,}" if isinstance(raw_total_vectors, int) else "N/A"
+        )
+        kb_caption = ""
 
     col1, col2, col3, col4 = st.columns(4)
     with col1:
@@ -84,15 +108,45 @@ else:
             st.caption(f"Env: `{environment}`")
     with col4:
         with st.container(border=True):
-            st.caption("Indexed vectors (FAISS)")
+            st.caption(
+                "Workspace vectors (isolated)"
+                if config.session_mode_enabled
+                else "Indexed vectors (FAISS)"
+            )
             st.metric("Total vectors", total_vectors_display)
             render_status_badge(vector_store_state)
+            if kb_caption:
+                st.caption(kb_caption)
 
     if ready_http_status == 503 or ready_status != "ready":
         st.warning(
             "The backend reported the vector store as **not ready**. "
             "Inspect the server logs before running queries or uploading documents."
         )
+    elif config.session_mode_enabled:
+        st.info(
+            "Session mode is active: each browser user works inside an isolated, temporary "
+            "workspace. Upload PDFs on **Document Management** to initialize your workspace."
+        )
+        public_limits = st.session_state.get("backend_public_limits")
+        if isinstance(public_limits, dict) and public_limits:
+            with st.expander("Configured workspace & upload limits"):
+                mb = 1024 * 1024
+                st.caption(
+                    f"Max file size: "
+                    f"**{public_limits.get('max_upload_size_bytes', 0) / mb:.1f} MB** · "
+                    f"Max files/request: "
+                    f"**{public_limits.get('max_upload_files_per_request', '—')}** · "
+                    f"Max PDF pages: **{public_limits.get('max_pdf_pages', '—')}** · "
+                    f"Max docs/session: "
+                    f"**{public_limits.get('max_documents_per_session', '—')}** · "
+                    f"Max vectors/session: "
+                    f"**{public_limits.get('max_vectors_per_session', '—')}** · "
+                    f"Max storage/session: "
+                    f"**{public_limits.get('max_session_storage_bytes', 0) / mb:.1f} MB** · "
+                    f"Max questions/workbook: "
+                    f"**{public_limits.get('max_questions_per_workbook', '—')}**"
+                )
     elif vector_store_state == "uninitialized":
         st.info(
             "The vector store is currently empty/uninitialized. "
@@ -142,23 +196,34 @@ with step2:
 
 with step3:
     with st.container(border=True):
-        st.markdown("#### 3. Ask AI & evaluate")
+        st.markdown(
+            "#### 3. Ask AI"
+            if config.session_mode_enabled
+            else "#### 3. Ask AI & evaluate"
+        )
         st.write(
-            "Ask individual questions with optional document ID filtering, inspect "
+            "Ask individual questions with optional document ID filtering and inspect "
+            "Agentic RAG telemetry."
+            if config.session_mode_enabled
+            else "Ask individual questions with optional document ID filtering, inspect "
             "Agentic RAG telemetry, and compare benchmark reports."
         )
-        sub_a, sub_b = st.columns(2)
-        with sub_a:
+        if config.session_mode_enabled:
             if st.button("Ask AI", icon=":material/chat:", width="stretch", key="nav_ask"):
                 st.switch_page("app_pages/ask_ai.py")
-        with sub_b:
-            if st.button(
-                "Evaluation",
-                icon=":material/analytics:",
-                width="stretch",
-                key="nav_eval",
-            ):
-                st.switch_page("app_pages/evaluation.py")
+        else:
+            sub_a, sub_b = st.columns(2)
+            with sub_a:
+                if st.button("Ask AI", icon=":material/chat:", width="stretch", key="nav_ask"):
+                    st.switch_page("app_pages/ask_ai.py")
+            with sub_b:
+                if st.button(
+                    "Evaluation",
+                    icon=":material/analytics:",
+                    width="stretch",
+                    key="nav_eval",
+                ):
+                    st.switch_page("app_pages/evaluation.py")
 
 st.divider()
 st.subheader("Session activity")

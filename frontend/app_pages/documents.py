@@ -6,21 +6,59 @@ import pandas as pd
 import streamlit as st
 
 from frontend.api_client import BackendAPIError
+from frontend.session import (
+    check_session_mode_compatibility,
+    ensure_workspace_session,
+    handle_workspace_api_error,
+    refresh_workspace_status,
+    sync_session_info_after_upload,
+)
 from frontend.ui import (
     compute_sha256_bytes,
     get_configured_client,
+    get_runtime_config,
     render_api_error,
     render_correlation_id,
+    render_privacy_notice,
     render_status_badge,
 )
 
-client = get_configured_client()
+config = get_runtime_config()
 
 st.title("Document management")
 st.caption(
     "Upload one or more PDF reference documents to extract text and automatically "
     "index chunks into the backend FAISS vector store."
 )
+
+if config.session_mode_enabled:
+    if st.session_state.get("workspace_status") == "mismatch":
+        st.error(
+            "Frontend and backend session-mode configurations do not match. "
+            "Refusing to upload documents."
+        )
+        st.stop()
+    if st.session_state.get("workspace_status") == "expired":
+        st.warning(
+            "Your previous workspace session expired. Upload your PDF documents again "
+            "to start a new temporary workspace."
+        )
+    render_privacy_notice()
+    public_limits = st.session_state.get("backend_public_limits")
+    if isinstance(public_limits, dict) and public_limits:
+        mb = 1024 * 1024
+        st.caption(
+            f"Backend limits — Max file size: "
+            f"**{public_limits.get('max_upload_size_bytes', 0) / mb:.1f} MB** · "
+            f"Files/request: **{public_limits.get('max_upload_files_per_request', '—')}** · "
+            f"PDF pages: **{public_limits.get('max_pdf_pages', '—')}** · "
+            f"Docs/session: **{public_limits.get('max_documents_per_session', '—')}** · "
+            f"Vectors/session: **{public_limits.get('max_vectors_per_session', '—')}** · "
+            f"Storage/session: **{public_limits.get('max_session_storage_bytes', 0) / mb:.1f} MB**"
+        )
+
+uploader_nonce = int(st.session_state.get("workspace_uploader_nonce", 0))
+uploader_key = "pdf_uploader" if uploader_nonce == 0 else f"pdf_uploader_{uploader_nonce}"
 
 with st.container(border=True):
     uploaded_files = st.file_uploader(
@@ -31,7 +69,7 @@ with st.container(border=True):
             "Files are sent to POST /api/v1/documents/upload. "
             "Size, page count, and per-request file count limits are enforced by the backend."
         ),
-        key="pdf_uploader",
+        key=uploader_key,
     )
 
     if uploaded_files:
@@ -60,31 +98,75 @@ if upload_clicked and uploaded_files:
         *[f"{name}:{len(data)}".encode() + data for name, data in payload_files]
     )
 
-    with st.spinner(f"Uploading and indexing {len(payload_files)} PDF file(s)..."):
-        try:
-            response = client.upload_documents(payload_files)
-        except BackendAPIError as exc:
-            render_api_error(exc, context="Document upload failed")
-        else:
-            data = response.data
-            record = {
-                "signature": batch_sig,
-                "request_id": response.request_id,
-                "response": data,
-            }
-            st.session_state["document_history"].insert(0, record)
-            for doc in data.get("documents", []):
-                meta = doc.get("metadata", {})
-                doc_id = meta.get("document_id")
-                filename = meta.get("filename", "document.pdf")
-                if doc_id:
-                    st.session_state["known_documents"][doc_id] = filename
-            st.success(
-                f"Processed {data.get('total_documents', len(payload_files))} document(s). "
-                f"Status: **{data.get('indexing_status', 'indexed')}** "
-                f"(+{data.get('added_chunk_count', 0)} chunks added, "
-                f"{data.get('skipped_duplicate_count', 0)} duplicates skipped)."
+    if st.session_state.get("workspace_last_upload_sig") == batch_sig:
+        st.info(
+            "This exact batch of PDF files was already uploaded in the current workspace. "
+            "Duplicate submission was skipped."
+        )
+    else:
+        ready_ok = True
+        if config.session_mode_enabled:
+            probe_client = get_configured_client(config, include_session=False)
+            try:
+                ready_resp = probe_client.get_readiness()
+            except BackendAPIError as exc:
+                render_api_error(exc, context="Backend readiness check failed")
+                ready_ok = False
+            else:
+                compat_ok, compat_msg = check_session_mode_compatibility(config, ready_resp.data)
+                if not compat_ok:
+                    st.error(compat_msg)
+                    ready_ok = False
+
+        if ready_ok and config.session_mode_enabled:
+            ws_ok, ws_exc = ensure_workspace_session(
+                config,
+                lambda: get_configured_client(config, include_session=False),
+                create_if_missing=True,
             )
+            if not ws_ok:
+                if ws_exc is not None:
+                    render_api_error(ws_exc, context="Could not create workspace session")
+                else:
+                    st.error("Could not establish an isolated workspace session.")
+                ready_ok = False
+
+        if ready_ok:
+            client = get_configured_client(config)
+            with st.spinner(f"Uploading and indexing {len(payload_files)} PDF file(s)..."):
+                try:
+                    response = client.upload_documents(payload_files)
+                except BackendAPIError as exc:
+                    handle_workspace_api_error(exc)
+                    render_api_error(exc, context="Document upload failed")
+                else:
+                    data = response.data
+                    record = {
+                        "signature": batch_sig,
+                        "request_id": response.request_id,
+                        "response": data,
+                    }
+                    st.session_state["document_history"].insert(0, record)
+                    st.session_state["workspace_last_upload_sig"] = batch_sig
+                    for doc in data.get("documents", []):
+                        meta = doc.get("metadata", {})
+                        doc_id = meta.get("document_id")
+                        filename = meta.get("filename", "document.pdf")
+                        if doc_id:
+                            st.session_state["known_documents"][doc_id] = filename
+                    if config.session_mode_enabled:
+                        sync_session_info_after_upload(data)
+                        try:
+                            refresh_workspace_status(client)
+                        except BackendAPIError:
+                            # Keep upload success visible; counts were synced from upload response.
+                            pass
+                    st.success(
+                        f"Processed {data.get('total_documents', len(payload_files))} document(s). "
+                        f"Status: **{data.get('indexing_status', 'indexed')}** "
+                        f"(+{data.get('added_chunk_count', 0)} chunks added, "
+                        f"{data.get('skipped_duplicate_count', 0)} duplicates skipped)."
+                    )
 
 history: list[dict] = st.session_state.get("document_history", [])
 if not history:

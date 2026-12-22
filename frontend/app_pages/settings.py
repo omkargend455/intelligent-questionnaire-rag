@@ -6,6 +6,7 @@ import pandas as pd
 import streamlit as st
 
 from frontend.api_client import BackendAPIError
+from frontend.session import check_session_mode_compatibility
 from frontend.ui import (
     get_configured_client,
     get_runtime_config,
@@ -35,6 +36,10 @@ try:
 except BackendAPIError as exc:
     render_api_error(exc, context="Connection check failed")
 else:
+    compat_ok, compat_msg = check_session_mode_compatibility(config, ready.data)
+    if not compat_ok:
+        st.error(compat_msg)
+
     c1, c2, c3 = st.columns(3)
     with c1:
         with st.container(border=True):
@@ -58,39 +63,53 @@ else:
 st.divider()
 st.subheader("Frontend configuration (non-sensitive)")
 summary = config.public_summary()
-rows = [
-    {
-        "Setting": "Backend URL",
-        "Value": summary["backend_url"],
-        "Source": summary["backend_url_source"],
-    },
-    {"Setting": "Auth header", "Value": summary["auth_header"], "Source": "fixed"},
-    {
-        "Setting": "API key configured",
-        "Value": "Yes (hidden)" if summary["api_key_configured"] else "No",
-        "Source": summary["api_key_source"],
-    },
-    {
-        "Setting": "Request timeout (s)",
-        "Value": str(summary["timeout_seconds"]),
-        "Source": "env/secrets/default",
-    },
-    {
-        "Setting": "Document upload timeout (s)",
-        "Value": str(summary["upload_timeout_seconds"]),
-        "Source": "env/secrets/default",
-    },
-    {
-        "Setting": "Health probe timeout (s)",
-        "Value": str(summary["health_timeout_seconds"]),
-        "Source": "env/secrets/default",
-    },
-    {
-        "Setting": "Evaluation reports directory",
-        "Value": summary["reports_dir"],
-        "Source": "env/secrets/default",
-    },
-]
+rows = []
+if not config.session_mode_enabled:
+    rows.append(
+        {
+            "Setting": "Backend URL",
+            "Value": summary["backend_url"],
+            "Source": summary["backend_url_source"],
+        }
+    )
+rows.extend(
+    [
+        {"Setting": "Auth header", "Value": summary["auth_header"], "Source": "fixed"},
+        {
+            "Setting": "API key configured",
+            "Value": "Yes (hidden)" if summary["api_key_configured"] else "No",
+            "Source": summary["api_key_source"],
+        },
+        {
+            "Setting": "Session mode enabled",
+            "Value": "Yes" if summary["session_mode_enabled"] else "No",
+            "Source": summary["session_mode_source"],
+        },
+        {
+            "Setting": "Request timeout (s)",
+            "Value": str(summary["timeout_seconds"]),
+            "Source": "env/secrets/default",
+        },
+        {
+            "Setting": "Document upload timeout (s)",
+            "Value": str(summary["upload_timeout_seconds"]),
+            "Source": "env/secrets/default",
+        },
+        {
+            "Setting": "Health probe timeout (s)",
+            "Value": str(summary["health_timeout_seconds"]),
+            "Source": "env/secrets/default",
+        },
+    ]
+)
+if not config.session_mode_enabled:
+    rows.append(
+        {
+            "Setting": "Evaluation reports directory",
+            "Value": summary["reports_dir"],
+            "Source": "env/secrets/default",
+        }
+    )
 st.dataframe(
     pd.DataFrame(rows),
     hide_index=True,
@@ -106,6 +125,8 @@ st.markdown(
 
     - `BACKEND_URL` — FastAPI base URL (default: `http://127.0.0.1:8000`)
     - `BACKEND_API_KEY` — Secret key sent in the `X-API-Key` header (never shown here)
+    - `SESSION_MODE_ENABLED` — Enable isolated per-user workspace sessions
+      (default: `false`; must match backend)
     - `BACKEND_TIMEOUT_SECONDS` — Timeout for LLM generation requests (default: `180`)
     - `BACKEND_UPLOAD_TIMEOUT_SECONDS` — Timeout for PDF upload and indexing (default: `600`)
     - `BACKEND_HEALTH_TIMEOUT_SECONDS` — Timeout for health probes (default: `10`)

@@ -33,6 +33,8 @@ class BackendAPIError(Exception):
         error_code: str | None = None,
         request_id: str | None = None,
         validation_errors: list[dict[str, Any]] | None = None,
+        retry_after: str | None = None,
+        auth_scope: str | None = None,
     ) -> None:
         super().__init__(message)
         self.message = message
@@ -41,6 +43,8 @@ class BackendAPIError(Exception):
         self.error_code = error_code
         self.request_id = request_id
         self.validation_errors = validation_errors or []
+        self.retry_after = retry_after
+        self.auth_scope = auth_scope
 
 
 @dataclass(frozen=True)
@@ -94,8 +98,22 @@ def _build_api_error(response: httpx.Response, generated_request_id: str) -> Bac
     detail = raw_detail if isinstance(raw_detail, str) and raw_detail.strip() else None
     raw_errors = payload.get("errors") if payload else None
     validation_errors = raw_errors if isinstance(raw_errors, list) else []
+    retry_after = response.headers.get("Retry-After")
+    www_auth = response.headers.get("WWW-Authenticate", "").strip().lower()
 
     if status_code == 401:
+        is_session_auth = www_auth == "session" or (
+            detail is not None and "session credentials" in detail.lower()
+        )
+        if is_session_auth:
+            return BackendAPIError(
+                detail or "Session credentials are invalid or expired (HTTP 401).",
+                kind="session_auth",
+                status_code=status_code,
+                error_code=error_code or "http_401",
+                request_id=request_id,
+                auth_scope="session",
+            )
         return BackendAPIError(
             detail
             or (
@@ -105,6 +123,23 @@ def _build_api_error(response: httpx.Response, generated_request_id: str) -> Bac
             kind="auth",
             status_code=status_code,
             error_code=error_code or "http_401",
+            request_id=request_id,
+            auth_scope="api",
+        )
+    if status_code == 403:
+        return BackendAPIError(
+            detail or "Operation is forbidden by backend policy (HTTP 403).",
+            kind="forbidden",
+            status_code=status_code,
+            error_code=error_code or "http_403",
+            request_id=request_id,
+        )
+    if status_code == 409:
+        return BackendAPIError(
+            detail or "Operation conflicts with an active workspace operation (HTTP 409).",
+            kind="conflict",
+            status_code=status_code,
+            error_code=error_code or "http_409",
             request_id=request_id,
         )
     if status_code == 429:
@@ -118,6 +153,15 @@ def _build_api_error(response: httpx.Response, generated_request_id: str) -> Bac
             status_code=status_code,
             error_code=error_code or "http_429",
             request_id=request_id,
+            retry_after=retry_after,
+        )
+    if status_code == 507:
+        return BackendAPIError(
+            detail or "Storage capacity or free disk space is exhausted (HTTP 507).",
+            kind="storage_full",
+            status_code=status_code,
+            error_code=error_code or "http_507",
+            request_id=request_id,
         )
     if status_code == 503:
         return BackendAPIError(
@@ -126,6 +170,7 @@ def _build_api_error(response: httpx.Response, generated_request_id: str) -> Bac
             status_code=status_code,
             error_code=error_code or "http_503",
             request_id=request_id,
+            retry_after=retry_after,
         )
     if status_code == 422:
         return BackendAPIError(
@@ -169,6 +214,8 @@ class BackendAPIClient:
         base_url: str,
         *,
         api_key: str = "",
+        session_id: str = "",
+        session_token: str = "",
         timeout_seconds: float = 180.0,
         upload_timeout_seconds: float = 600.0,
         health_timeout_seconds: float = 10.0,
@@ -176,15 +223,26 @@ class BackendAPIClient:
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self._api_key = api_key
+        self._session_id = session_id
+        self._session_token = session_token
         self.timeout_seconds = timeout_seconds
         self.upload_timeout_seconds = upload_timeout_seconds
         self.health_timeout_seconds = health_timeout_seconds
         self._transport = transport
 
-    def _headers(self, *, include_auth: bool, request_id: str) -> dict[str, str]:
+    def _headers(
+        self,
+        *,
+        include_auth: bool,
+        include_session: bool,
+        request_id: str,
+    ) -> dict[str, str]:
         headers = {"X-Request-ID": request_id}
         if include_auth and self._api_key:
             headers["X-API-Key"] = self._api_key
+        if include_session and self._session_id and self._session_token:
+            headers["X-Session-ID"] = self._session_id
+            headers["X-Session-Token"] = self._session_token
         return headers
 
     def _request(
@@ -193,13 +251,18 @@ class BackendAPIClient:
         path: str,
         *,
         include_auth: bool = True,
+        include_session: bool = False,
         timeout: float | None = None,
         allow_statuses: tuple[int, ...] = (),
         **kwargs: Any,
     ) -> tuple[httpx.Response, str]:
         """Execute a single HTTP request with zero automatic retries."""
         request_id = uuid.uuid4().hex
-        headers = self._headers(include_auth=include_auth, request_id=request_id)
+        headers = self._headers(
+            include_auth=include_auth,
+            include_session=include_session,
+            request_id=request_id,
+        )
         if "headers" in kwargs and isinstance(kwargs["headers"], dict):
             headers.update(kwargs.pop("headers"))
 
@@ -250,6 +313,7 @@ class BackendAPIClient:
         path: str,
         *,
         include_auth: bool = True,
+        include_session: bool = False,
         timeout: float | None = None,
         allow_statuses: tuple[int, ...] = (),
         **kwargs: Any,
@@ -258,6 +322,7 @@ class BackendAPIClient:
             method,
             path,
             include_auth=include_auth,
+            include_session=include_session,
             timeout=timeout,
             allow_statuses=allow_statuses,
             **kwargs,
@@ -304,7 +369,41 @@ class BackendAPIClient:
         )
 
     # ------------------------------------------------------------------
-    # Protected API routes (X-API-Key attached when configured)
+    # Session lifecycle routes (Phase 13.5 — no automatic retries)
+    # ------------------------------------------------------------------
+
+    def create_session(self) -> APIResponse[dict[str, Any]]:
+        """Create a new isolated workspace session via POST /api/v1/sessions."""
+        return self._request_json(
+            "POST",
+            "/api/v1/sessions",
+            include_auth=True,
+            include_session=False,
+            timeout=self.health_timeout_seconds,
+        )
+
+    def get_current_session(self) -> APIResponse[dict[str, Any]]:
+        """Fetch authenticated session metadata via GET /api/v1/sessions/current."""
+        return self._request_json(
+            "GET",
+            "/api/v1/sessions/current",
+            include_auth=True,
+            include_session=True,
+            timeout=self.health_timeout_seconds,
+        )
+
+    def delete_current_session(self) -> APIResponse[dict[str, Any]]:
+        """Invalidate and delete the current session via DELETE /api/v1/sessions/current."""
+        return self._request_json(
+            "DELETE",
+            "/api/v1/sessions/current",
+            include_auth=True,
+            include_session=True,
+            timeout=self.health_timeout_seconds,
+        )
+
+    # ------------------------------------------------------------------
+    # Protected API routes (X-API-Key + optional X-Session-* headers)
     # ------------------------------------------------------------------
 
     def upload_documents(
@@ -317,6 +416,7 @@ class BackendAPIClient:
         return self._request_json(
             "POST",
             "/api/v1/documents/upload",
+            include_session=True,
             timeout=self.upload_timeout_seconds,
             files=multipart,
         )
@@ -339,6 +439,7 @@ class BackendAPIClient:
         return self._request_json(
             "POST",
             "/api/v1/questionnaires/upload",
+            include_session=True,
             params=params,
             files={"file": (filename, content, XLSX_MEDIA_TYPE)},
         )
@@ -374,6 +475,7 @@ class BackendAPIClient:
         response, generated_id = self._request(
             "POST",
             "/api/v1/questionnaires/populate",
+            include_session=True,
             params=params,
             files={"file": (filename, content, XLSX_MEDIA_TYPE)},
         )
@@ -421,4 +523,9 @@ class BackendAPIClient:
             if cleaned_ids:
                 payload["document_ids"] = cleaned_ids
 
-        return self._request_json("POST", "/api/v1/answers/generate", json=payload)
+        return self._request_json(
+            "POST",
+            "/api/v1/answers/generate",
+            include_session=True,
+            json=payload,
+        )
