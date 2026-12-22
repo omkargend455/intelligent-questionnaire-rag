@@ -22,8 +22,12 @@ class Settings(BaseSettings):
     HOST: str = "127.0.0.1"
     PORT: int = 8000
 
-    # File Upload & Ingestion Constraints
-    MAX_UPLOAD_SIZE_BYTES: int = 50 * 1024 * 1024  # 50 MB
+    # File Upload & Ingestion Constraints (local development defaults; tightened in production)
+    MAX_UPLOAD_SIZE_BYTES: int = Field(
+        default=50 * 1024 * 1024,  # 50 MB (52428800 bytes)
+        ge=1024,
+        description="Maximum allowed upload size in bytes per file",
+    )
     MAX_UPLOAD_FILES_PER_REQUEST: int = Field(
         default=10,
         ge=1,
@@ -53,11 +57,53 @@ class Settings(BaseSettings):
         le=20000,
         description="Maximum character length allowed for a single question string",
     )
+    MAX_QUESTIONS_PER_WORKBOOK: int = Field(
+        default=25,
+        ge=1,
+        le=10000,
+        description="Maximum number of questions allowed in an uploaded questionnaire workbook",
+    )
     DEFAULT_QUESTION_COLUMN: str = "Question"
     MAX_PDF_PAGES: int = Field(
         default=1000,
         ge=1,
         description="Maximum allowed page count per uploaded PDF document",
+    )
+
+    # Process-Local Rate Limiting & Concurrency Protection
+    RATE_LIMIT_ENABLED: bool = Field(
+        default=False,
+        description="Enable global per-endpoint sliding-window rate limiting",
+    )
+    RATE_LIMIT_WINDOW_SECONDS: int = Field(
+        default=60,
+        ge=1,
+        le=3600,
+        description="Sliding window duration in seconds for endpoint rate limits",
+    )
+    RATE_LIMIT_ANSWERS_PER_MINUTE: int = Field(
+        default=5,
+        ge=1,
+        le=1000,
+        description="Maximum requests per window for POST /api/v1/answers/generate",
+    )
+    RATE_LIMIT_POPULATE_PER_MINUTE: int = Field(
+        default=2,
+        ge=1,
+        le=1000,
+        description="Maximum requests per window for POST /api/v1/questionnaires/populate",
+    )
+    RATE_LIMIT_UPLOAD_PER_MINUTE: int = Field(
+        default=2,
+        ge=1,
+        le=1000,
+        description="Maximum requests per window for POST /api/v1/documents/upload",
+    )
+    MAX_CONCURRENT_EXPENSIVE_OPS: int = Field(
+        default=2,
+        ge=1,
+        le=64,
+        description="Maximum concurrent expensive RAG/embedding/LLM operations allowed",
     )
 
     # API Security & CORS Configuration
@@ -68,6 +114,24 @@ class Settings(BaseSettings):
     API_KEY: str = Field(
         default="",
         description="Secret API key required in X-API-Key header when API_AUTH_ENABLED=true",
+    )
+    API_DOCS_ENABLED: bool | None = Field(
+        default=None,
+        description=(
+            "Explicitly enable or disable /docs, /redoc, and /openapi.json. "
+            "Defaults to enabled outside production and disabled when ENVIRONMENT=production."
+        ),
+    )
+    DEMO_MODE: bool = Field(
+        default=False,
+        description="Enable read-only public demo mode blocking document uploads and indexing",
+    )
+    ADMIN_API_KEY: str = Field(
+        default="",
+        description=(
+            "Optional separate secret key required in X-Admin-API-Key to allow document "
+            "uploads and indexing when DEMO_MODE=true"
+        ),
     )
     CORS_ALLOWED_ORIGINS: list[str] = Field(
         default_factory=lambda: ["http://127.0.0.1:8000", "http://localhost:8000"],
@@ -180,6 +244,12 @@ class Settings(BaseSettings):
         le=20,
         description="Hard cap on total LLM calls per question, including provider retries",
     )
+    MAX_LLM_CALLS_PER_WORKBOOK: int = Field(
+        default=60,
+        ge=1,
+        le=500,
+        description="Aggregate hard cap on total LLM calls across a single workbook population",
+    )
     AGENT_MIN_EVIDENCE_SCORE: float = Field(
         default=0.25,
         ge=-1.0,
@@ -195,6 +265,14 @@ class Settings(BaseSettings):
         description="Minimum question keyword overlap ratio required in retrieved evidence",
     )
 
+    @field_validator("API_DOCS_ENABLED", mode="before")
+    @classmethod
+    def normalize_optional_bool(cls, value: object) -> object:
+        """Treat blank env strings (e.g., unset Compose interpolation) as None."""
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
     @field_validator("GEMINI_THINKING_LEVEL", mode="before")
     @classmethod
     def normalize_thinking_level(cls, value: str) -> str:
@@ -202,6 +280,13 @@ class Settings(BaseSettings):
         if isinstance(value, str):
             return value.strip().upper()
         return value
+
+    @property
+    def docs_enabled(self) -> bool:
+        """Return True when OpenAPI docs endpoints should be exposed."""
+        if self.API_DOCS_ENABLED is not None:
+            return self.API_DOCS_ENABLED
+        return self.ENVIRONMENT.strip().lower() != "production"
 
     model_config = SettingsConfigDict(
         env_file=".env",

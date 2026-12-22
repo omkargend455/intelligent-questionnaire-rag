@@ -102,8 +102,12 @@ def parse_questionnaire_bytes(
     sheet_name: str | None = None,
     question_column: str | None = None,
     has_header: bool = True,
+    max_questions: int | None = None,
 ) -> QuestionnaireUploadResponse:
     """Parse Excel workbook in memory, extract questions, and construct structured response."""
+    question_limit = (
+        max_questions if max_questions is not None else settings.MAX_QUESTIONS_PER_WORKBOOK
+    )
     try:
         wb = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True, read_only=False)
     except (BadZipFile, InvalidFileException, KeyError, ValueError) as exc:
@@ -185,6 +189,14 @@ def parse_questionnaire_bytes(
                     question_text=question_text,
                 )
             )
+            if len(extracted_questions) > question_limit:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=(
+                        f"Questionnaire '{filename}' exceeds the maximum allowed limit of "
+                        f"{question_limit} questions per workbook."
+                    ),
+                )
 
         if not extracted_questions:
             raise HTTPException(

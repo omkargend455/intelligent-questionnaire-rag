@@ -5,6 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from app.core.config import settings
+from app.core.rate_limit import require_rate_limit, run_with_concurrency_guard
 from app.schemas.answer import AnswerGenerationRequest, AnswerGenerationResponse
 from app.services.agentic_rag import AgenticRAGWorkflow
 from app.services.answer_generator import AnswerGenerator
@@ -55,6 +56,7 @@ def get_agentic_rag_workflow(
     "/generate",
     response_model=AnswerGenerationResponse,
     status_code=status.HTTP_200_OK,
+    dependencies=[Depends(require_rate_limit("answers_generate", "RATE_LIMIT_ANSWERS_PER_MINUTE"))],
     summary="Generate an evidence-grounded answer for a questionnaire question",
     description=(
         "Executes the single-agent LangGraph adaptive RAG workflow: analyzes the question, "
@@ -76,10 +78,12 @@ async def generate_answer(
                 f"{settings.MAX_QUESTION_LENGTH} characters."
             ),
         )
-    return workflow.run(
-        question_text=request.question_text,
-        question_id=request.question_id,
-        top_k=request.top_k,
-        min_score=request.min_score,
-        document_ids=request.document_ids,
+    return await run_with_concurrency_guard(
+        lambda: workflow.run(
+            question_text=request.question_text,
+            question_id=request.question_id,
+            top_k=request.top_k,
+            min_score=request.min_score,
+            document_ids=request.document_ids,
+        )
     )

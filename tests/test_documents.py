@@ -277,7 +277,7 @@ def test_default_upload_limit_allows_pdf_over_10mb(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verify default MAX_UPLOAD_SIZE_BYTES is 50 MB and accepts a >10 MB valid PDF."""
+    """Verify local default MAX_UPLOAD_SIZE_BYTES is 50 MB and accepts a >10 MB valid PDF."""
     from app.core.config import Settings
 
     monkeypatch.delenv("MAX_UPLOAD_SIZE_BYTES", raising=False)
@@ -320,7 +320,7 @@ def test_default_max_pdf_pages_1000_boundary(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verify default MAX_PDF_PAGES is 1000: 1000 pages accepted, 1001 pages rejected."""
+    """Verify local default MAX_PDF_PAGES is 1000: 1000 accepted, 1001 rejected."""
     from app.core.config import Settings
 
     monkeypatch.delenv("MAX_PDF_PAGES", raising=False)

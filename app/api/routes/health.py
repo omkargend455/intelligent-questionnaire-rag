@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+import anyio
 from fastapi import APIRouter, Response, status
 
 from app.core.config import settings
@@ -71,7 +72,7 @@ async def get_readiness(response: Response) -> dict[str, str | int]:
         }
 
     try:
-        store = FaissVectorStore.load(store_dir)
+        store = await anyio.to_thread.run_sync(FaissVectorStore.load, store_dir)
     except VectorStoreError:
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
         return {

@@ -8,7 +8,10 @@ import anyio
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 
 from app.core.config import settings
+from app.core.rate_limit import require_rate_limit, run_with_concurrency_guard
+from app.core.security import require_indexing_allowed
 from app.schemas.document import DocumentUploadResponse, ParsedDocument
+from app.schemas.retrieval import IndexSummary
 from app.services.embeddings import EmbeddingGenerationError, HuggingFaceEmbeddingProvider
 from app.services.file_validation import read_and_validate_upload, sanitize_filename
 from app.services.pdf_parser import parse_pdf_bytes
@@ -18,6 +21,7 @@ from app.services.vector_store import (
     METADATA_FILENAME,
     FaissVectorStore,
     VectorStoreError,
+    get_dir_lock,
 )
 
 logger = logging.getLogger("app.api.routes.documents")
@@ -26,33 +30,51 @@ router = APIRouter(prefix="/documents", tags=["Documents"])
 
 
 def get_document_indexer() -> SemanticRetriever:
-    """Load existing FAISS vector store (if present) or initialize a new one for indexing."""
-    store_dir = Path(settings.VECTOR_STORE_DIR)
-    index_exists = (store_dir / INDEX_FILENAME).exists()
-    metadata_exists = (store_dir / METADATA_FILENAME).exists()
+    """Construct a SemanticRetriever; the store itself is loaded under the directory lock."""
+    return SemanticRetriever(embedding_provider=HuggingFaceEmbeddingProvider())
 
-    if index_exists or metadata_exists:
-        try:
-            vector_store = FaissVectorStore.load(store_dir)
-        except VectorStoreError as exc:
-            logger.error("Failed to load existing FAISS vector store for indexing.")
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Existing vector store could not be loaded; aborting to prevent data loss.",
-            ) from exc
-    else:
-        vector_store = FaissVectorStore()
 
-    return SemanticRetriever(
-        embedding_provider=HuggingFaceEmbeddingProvider(),
-        vector_store=vector_store,
-    )
+def _index_under_dir_lock(
+    retriever: SemanticRetriever,
+    parsed_documents: list[ParsedDocument],
+    store_dir: Path,
+) -> IndexSummary:
+    """Serialize the full FAISS load -> chunk -> embed -> add -> save cycle per directory."""
+    # ponytail: process-local RLock serializes threads in one Uvicorn worker (--workers 1);
+    # multi-worker or multi-host deployments require an external lock or managed vector store.
+    with get_dir_lock(store_dir):
+        index_exists = (store_dir / INDEX_FILENAME).exists()
+        metadata_exists = (store_dir / METADATA_FILENAME).exists()
+
+        if index_exists or metadata_exists:
+            try:
+                retriever.vector_store = FaissVectorStore.load(store_dir)
+            except VectorStoreError as exc:
+                logger.error("Failed to load existing FAISS vector store for indexing.")
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail=(
+                        "Existing vector store could not be loaded; aborting to prevent data loss."
+                    ),
+                ) from exc
+        else:
+            retriever.vector_store = FaissVectorStore()
+
+        return retriever.index_documents(
+            documents=parsed_documents,
+            persist=True,
+            persist_dir=store_dir,
+        )
 
 
 @router.post(
     "/upload",
     response_model=DocumentUploadResponse,
     status_code=status.HTTP_200_OK,
+    dependencies=[
+        Depends(require_indexing_allowed),
+        Depends(require_rate_limit("documents_upload", "RATE_LIMIT_UPLOAD_PER_MINUTE")),
+    ],
     summary="Upload, extract, and automatically index PDF documents",
     description=(
         "Accepts one or more PDF files via multipart/form-data, validates format, size, "
@@ -101,13 +123,13 @@ async def upload_documents(
         )
         parsed_documents.append(parsed_doc)
 
+    store_dir = Path(settings.VECTOR_STORE_DIR)
     try:
-        summary = await anyio.to_thread.run_sync(
-            lambda: retriever.index_documents(
-                documents=parsed_documents,
-                persist=True,
-                persist_dir=settings.VECTOR_STORE_DIR,
-            )
+        summary = await run_with_concurrency_guard(
+            _index_under_dir_lock,
+            retriever,
+            parsed_documents,
+            store_dir,
         )
     except (EmbeddingGenerationError, VectorStoreError) as exc:
         logger.error("Automatic PDF indexing failed (%s).", type(exc).__name__)

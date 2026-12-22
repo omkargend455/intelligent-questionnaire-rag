@@ -287,7 +287,7 @@ class AgenticRAGWorkflow:
             "best_partial_payload": None,
             "best_partial_citations": [],
             "llm_calls_used": 0,
-            "max_llm_calls": self.max_llm_calls,
+            "max_llm_calls": state.get("max_llm_calls", self.max_llm_calls),
             "validation_issues": [],
             "validation_passed": False,
         }
@@ -786,8 +786,14 @@ class AgenticRAGWorkflow:
         min_score: float | None = None,
         document_ids: list[str] | None = None,
         initial_chunks: list[RetrievedChunk] | None = None,
+        max_llm_calls: int | None = None,
     ) -> AnswerGenerationResponse:
         """Execute the adaptive RAG graph for a single question."""
+        effective_max_calls = (
+            min(self.max_llm_calls, max_llm_calls)
+            if max_llm_calls is not None
+            else self.max_llm_calls
+        )
         initial_state: AgenticRAGState = {
             "question_text": question_text,
             "question_id": question_id,
@@ -795,6 +801,7 @@ class AgenticRAGWorkflow:
             "min_score": min_score,
             "document_ids": document_ids,
             "initial_chunks": initial_chunks,
+            "max_llm_calls": effective_max_calls,
         }
         final_state = self._graph.invoke(initial_state)
         response = final_state.get("response")

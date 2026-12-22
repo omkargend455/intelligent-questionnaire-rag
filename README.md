@@ -682,3 +682,41 @@ docker compose start backend
 - **Single Uvicorn worker**: Process-local FAISS `RLock` forbids multi-worker Uvicorn scaling against the same index file.
 - **No automated vector-store migrations or scheduled backups**: Host bind mounts require manual or external backup automation.
 - **Build-time dependency pins**: `requirements.txt` and `frontend/requirements.txt` use range constraints rather than lockfiles, so Linux builds may resolve slightly newer patch/minor releases than Windows `venv`.
+
+## Production Readiness & Hybrid Deployment
+
+For zero-cost hybrid deployment (Streamlit Community Cloud frontend + Oracle Cloud ARM64 Docker backend):
+
+### Separate Local vs Production Configuration
+- **Local development** (`.env.example` and code defaults in `app/core/config.py`):
+  - `ENVIRONMENT=development`, `API_DOCS_ENABLED` auto-enabled, `DEMO_MODE=false`, `RATE_LIMIT_ENABLED=false`
+  - Resource limits: `MAX_UPLOAD_SIZE_BYTES=52428800` (50 MB), `MAX_PDF_PAGES=1000`, `MAX_UPLOAD_FILES_PER_REQUEST=10`, `MAX_QUESTIONS_PER_WORKBOOK=25`, `MAX_LLM_CALLS_PER_WORKBOOK=60`
+- **Production deployment** (`.env.production.example` and `compose.yaml` defaults):
+  - `ENVIRONMENT=production`, `API_AUTH_ENABLED=true`, `API_DOCS_ENABLED=false` (disables `/docs`, `/redoc`, `/openapi.json`), `DEMO_MODE=true`
+  - Resource limits: `MAX_UPLOAD_SIZE_BYTES=15728640` (15 MB), `MAX_PDF_PAGES=200`, `MAX_UPLOAD_FILES_PER_REQUEST=3`, `MAX_QUESTIONS_PER_WORKBOOK=25`, `MAX_LLM_CALLS_PER_WORKBOOK=60`
+  - Rate limits (global per endpoint): `RATE_LIMIT_ENABLED=true`, `RATE_LIMIT_ANSWERS_PER_MINUTE=5`, `RATE_LIMIT_POPULATE_PER_MINUTE=2`, `RATE_LIMIT_UPLOAD_PER_MINUTE=2` (`429 Too Many Requests` with `Retry-After`)
+  - Concurrency guard (non-queuing): `MAX_CONCURRENT_EXPENSIVE_OPS=2` (`503 Service Unavailable` with `Retry-After: 5` when busy)
+  - Backend port remains bound to `127.0.0.1:8000:8000` on the host; terminate TLS in front of localhost with Caddy/Nginx or Cloudflare Tunnel.
+
+### Public Demo Mode & Admin Indexing
+- With `DEMO_MODE=true`, `POST /api/v1/documents/upload` returns `403 Forbidden` even for callers presenting a valid `X-API-Key`.
+- To allow explicit administrator indexing without disabling demo mode, configure a separate `ADMIN_API_KEY` (distinct from `API_KEY`) and send **both** `X-API-Key` and `X-Admin-API-Key`. Public Streamlit deployments never hold `ADMIN_API_KEY`.
+
+### Persistent FAISS Storage Permissions & Fresh Demo Corpus
+- The backend container runs as `appuser` (`UID/GID 10001`). On Linux hosts, prepare the bind mount before starting Compose:
+  ```bash
+  mkdir -p ./vector_store
+  sudo chown -R 10001:10001 ./vector_store
+  ```
+- Do **not** copy local personal/test PDFs into a public demo index. Initialize a fresh demo corpus by uploading only intended reference PDFs using your admin credentials (`X-API-Key` + `X-Admin-API-Key`).
+
+### Streamlit Community Cloud Setup
+- Point Streamlit Community Cloud to `frontend/app.py` (uses `frontend/requirements.txt` with frontend-only dependencies).
+- Root `.streamlit/config.toml` supplies theme and security settings (`showErrorDetails = false`, `enableXsrfProtection = true`).
+- Configure `BACKEND_URL` (`https://...`) and `BACKEND_API_KEY` (matching VM `API_KEY`) in Streamlit Cloud Secrets.
+
+### Process-Local Rate Limiting, Concurrency & Security Limitations
+- **Shared server-side client**: Streamlit Community Cloud calls FastAPI server-to-server using one shared `API_KEY`. Rate limits are therefore global per endpoint rather than keyed on spoofable `X-Forwarded-For` headers, and a shared API key does **not** provide per-user isolation.
+- **Process-local state**: Both `SlidingWindowRateLimiter`, `ConcurrencyGuard`, and the FAISS directory lock (`get_dir_lock`) are in-memory and require Uvicorn `--workers 1`. Multi-worker or multi-host scaling requires Redis/external locking or edge rate limiting.
+- **Shared read corpus & no delete endpoint**: Even with `DEMO_MODE=true` blocking public writes, all authorized viewers query the same vector store, and there is no HTTP endpoint to list or delete indexed documents.
+- **Remaining deployment blockers**: Public HTTPS reverse proxy/tunnel in front of `127.0.0.1:8000`, edge-level rate limiting/WAF, host `10001:10001` ownership on `./vector_store`, and viewer restriction on Streamlit Community Cloud if using a single shared Gemini quota.

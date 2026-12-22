@@ -25,7 +25,7 @@ _DIR_LOCKS_GUARD = threading.Lock()
 _DIR_LOCKS: dict[Path, threading.RLock] = {}
 
 
-def _get_dir_lock(directory: Path) -> threading.RLock:
+def get_dir_lock(directory: Path) -> threading.RLock:
     """Return a process-local reentrant lock scoped to a resolved store directory."""
     resolved = directory.resolve()
     with _DIR_LOCKS_GUARD:
@@ -228,7 +228,7 @@ class FaissVectorStore:
     def save(self, directory: str | Path | None = None) -> Path:
         """Persist the FAISS index and JSON metadata consistently with rollback on failure."""
         target_dir = Path(directory) if directory is not None else Path(settings.VECTOR_STORE_DIR)
-        dir_lock = _get_dir_lock(target_dir)
+        dir_lock = get_dir_lock(target_dir)
 
         with self._lock, dir_lock:
             if self._index is None or self.total_vectors == 0:

@@ -18,7 +18,7 @@ from app.api.routes import (
     health_router,
     questionnaires_router,
 )
-from app.core.config import settings
+from app.core.config import Settings, settings
 from app.core.security import verify_api_key
 
 logger = logging.getLogger("app")
@@ -33,20 +33,21 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     logger.info("Shutting down %s...", settings.PROJECT_NAME)
 
 
-def create_application() -> FastAPI:
+def create_application(app_settings: Settings | None = None) -> FastAPI:
     """Application factory creating and configuring the FastAPI instance."""
+    cfg = app_settings or settings
     application = FastAPI(
-        title=settings.PROJECT_NAME,
-        version=settings.VERSION,
-        description=settings.DESCRIPTION,
-        docs_url="/docs",
-        redoc_url="/redoc",
-        openapi_url="/openapi.json",
+        title=cfg.PROJECT_NAME,
+        version=cfg.VERSION,
+        description=cfg.DESCRIPTION,
+        docs_url="/docs" if cfg.docs_enabled else None,
+        redoc_url="/redoc" if cfg.docs_enabled else None,
+        openapi_url="/openapi.json" if cfg.docs_enabled else None,
         lifespan=lifespan,
     )
 
     # Cross-Origin Resource Sharing (CORS) middleware with restrictive defaults
-    allow_origins = settings.CORS_ALLOWED_ORIGINS
+    allow_origins = cfg.CORS_ALLOWED_ORIGINS
     allow_creds = "*" not in allow_origins
     application.add_middleware(
         CORSMiddleware,
@@ -132,13 +133,13 @@ def create_application() -> FastAPI:
     protected = [Depends(verify_api_key)]
     application.include_router(health_router)
     application.include_router(
-        questionnaires_router, prefix=settings.API_V1_STR, dependencies=protected
+        questionnaires_router, prefix=cfg.API_V1_STR, dependencies=protected
     )
     application.include_router(
-        documents_router, prefix=settings.API_V1_STR, dependencies=protected
+        documents_router, prefix=cfg.API_V1_STR, dependencies=protected
     )
     application.include_router(
-        answers_router, prefix=settings.API_V1_STR, dependencies=protected
+        answers_router, prefix=cfg.API_V1_STR, dependencies=protected
     )
 
     return application
