@@ -10,6 +10,7 @@ from frontend.session import (
     has_active_session_credentials,
 )
 from frontend.ui import (
+    format_mib,
     get_configured_client,
     get_runtime_config,
     render_api_error,
@@ -131,19 +132,18 @@ else:
         public_limits = st.session_state.get("backend_public_limits")
         if isinstance(public_limits, dict) and public_limits:
             with st.expander("Configured workspace & upload limits"):
-                mb = 1024 * 1024
                 st.caption(
                     f"Max file size: "
-                    f"**{public_limits.get('max_upload_size_bytes', 0) / mb:.1f} MB** · "
+                    f"**{format_mib(public_limits.get('max_upload_size_bytes'))}** · "
                     f"Max files/request: "
                     f"**{public_limits.get('max_upload_files_per_request', '—')}** · "
                     f"Max PDF pages: **{public_limits.get('max_pdf_pages', '—')}** · "
-                    f"Max docs/session: "
+                    f"Max docs/workspace: "
                     f"**{public_limits.get('max_documents_per_session', '—')}** · "
-                    f"Max vectors/session: "
+                    f"Max vectors/workspace: "
                     f"**{public_limits.get('max_vectors_per_session', '—')}** · "
-                    f"Max storage/session: "
-                    f"**{public_limits.get('max_session_storage_bytes', 0) / mb:.1f} MB** · "
+                    f"Max storage/workspace: "
+                    f"**{format_mib(public_limits.get('max_session_storage_bytes'))}** · "
                     f"Max questions/workbook: "
                     f"**{public_limits.get('max_questions_per_workbook', '—')}**"
                 )

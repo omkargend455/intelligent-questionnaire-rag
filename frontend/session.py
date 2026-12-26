@@ -80,6 +80,7 @@ def check_session_mode_compatibility(
     )
     if ready_payload.get("limits") and isinstance(ready_payload["limits"], dict):
         st.session_state["backend_public_limits"] = ready_payload["limits"]
+        st.session_state["backend_public_limits_unavailable"] = False
 
     if config.session_mode_enabled != backend_session_mode:
         st.session_state["workspace_status"] = "mismatch"
@@ -91,6 +92,42 @@ def check_session_mode_compatibility(
             f"but backend session mode is {actual}. Refusing to proceed.",
         )
     return True, None
+
+
+def load_backend_public_limits(
+    config: FrontendConfig,
+    client_factory: Any,
+) -> dict[str, Any] | None:
+    """Lazily fetch and cache backend public limits from /health/ready in session mode.
+
+    Avoids repeated probes on reruns when cached or when a prior probe failed.
+    Never invents default limits on failure.
+    """
+    if not config.session_mode_enabled:
+        return None
+    cached = st.session_state.get("backend_public_limits")
+    if isinstance(cached, dict) and cached:
+        return cached
+    if st.session_state.get("workspace_status") == "mismatch":
+        return None
+    if st.session_state.get("backend_public_limits_unavailable"):
+        return None
+
+    try:
+        ready_resp = client_factory().get_readiness()
+    except BackendAPIError:
+        st.session_state["backend_public_limits_unavailable"] = True
+        return None
+
+    compat_ok, _compat_msg = check_session_mode_compatibility(config, ready_resp.data)
+    if not compat_ok:
+        return None
+
+    limits = st.session_state.get("backend_public_limits")
+    if isinstance(limits, dict) and limits:
+        return limits
+    st.session_state["backend_public_limits_unavailable"] = True
+    return None
 
 
 def create_workspace_session(client: BackendAPIClient) -> dict[str, Any]:

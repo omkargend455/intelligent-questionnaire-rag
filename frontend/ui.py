@@ -297,19 +297,34 @@ def read_populated_workbook_preview(
     return df, selected_sheet, counts
 
 
+TEMPORARY_WORKSPACE_WARNING = (
+    "Workspaces are temporary. Refreshing this page or opening a new tab starts a "
+    "separate workspace. Previous workspaces expire automatically. Download your "
+    "results and clear your workspace before leaving."
+)
+
+
+def format_mib(num_bytes: Any) -> str:
+    """Format a positive byte count as binary MiB without inventing default values."""
+    if isinstance(num_bytes, bool) or not isinstance(num_bytes, (int, float)) or num_bytes <= 0:
+        return "—"
+    return f"{num_bytes / (1024 * 1024):.1f} MiB"
+
+
 def render_privacy_notice() -> None:
     """Display concise, honest data-handling notice before document upload in session mode."""
     st.info(
         "**Temporary Workspace Privacy Notice**\n\n"
-        "- Uploaded documents are processed inside a temporary, isolated workspace that expires "
-        "after configured inactivity or maximum lifetime.\n"
+        f"- {TEMPORARY_WORKSPACE_WARNING}\n"
+        "- Closing a tab may leave its backend workspace active until automatic expiry "
+        "(configured inactivity or maximum lifetime).\n"
         "- Backend restarts invalidate temporary sessions.\n"
         "- Relevant document excerpts and your questions may be sent to Google Gemini for answer "
         "generation.\n"
         "- Upload only documents you are authorized to process, and avoid confidential or "
         "sensitive material unless you understand and accept applicable provider data-handling "
         "terms.\n"
-        "- Clearing your workspace deletes temporary backend storage, but does not imply "
+        "- Clicking **Clear workspace** deletes temporary backend storage, but does not imply "
         "deletion of data already processed by external providers."
     )
 
@@ -324,6 +339,11 @@ def render_workspace_sidebar(config: FrontendConfig) -> None:
     status = str(st.session_state.get("workspace_status") or "none")
     info = st.session_state.get("workspace_session_info")
     render_status_badge(status if has_active_session_credentials() else status)
+    st.caption(
+        f"{TEMPORARY_WORKSPACE_WARNING} "
+        "Closing a tab may leave its backend workspace active until automatic expiry. "
+        "Use **Clear workspace** when finished."
+    )
 
     if has_active_session_credentials() and isinstance(info, dict):
         st.caption(
@@ -411,6 +431,7 @@ def init_session_state() -> None:
         "workspace_uploader_nonce": 0,
         "workspace_last_upload_sig": None,
         "backend_public_limits": None,
+        "backend_public_limits_unavailable": False,
     }
     for key, default_val in defaults.items():
         if key not in st.session_state:

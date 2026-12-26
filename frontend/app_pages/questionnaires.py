@@ -11,9 +11,11 @@ from frontend.session import (
     handle_workspace_api_error,
     has_active_session_credentials,
     is_session_kb_empty,
+    load_backend_public_limits,
 )
 from frontend.ui import (
     compute_sha256_bytes,
+    format_mib,
     get_configured_client,
     get_runtime_config,
     read_populated_workbook_preview,
@@ -31,12 +33,33 @@ st.caption(
     "without consuming LLM quota, then explicitly confirm before generating answers."
 )
 
-if config.session_mode_enabled and st.session_state.get("workspace_status") == "mismatch":
-    st.error(
-        "Frontend and backend session-mode configurations do not match. "
-        "Refusing to populate questionnaires."
+if config.session_mode_enabled:
+    if st.session_state.get("workspace_status") == "mismatch":
+        st.error(
+            "Frontend and backend session-mode configurations do not match. "
+            "Refusing to populate questionnaires."
+        )
+        st.stop()
+    public_limits = load_backend_public_limits(
+        config, lambda: get_configured_client(config, include_session=False)
     )
-    st.stop()
+    if st.session_state.get("workspace_status") == "mismatch":
+        st.error(
+            "Frontend and backend session-mode configurations do not match. "
+            "Refusing to populate questionnaires."
+        )
+        st.stop()
+    if isinstance(public_limits, dict) and public_limits:
+        st.caption(
+            f"Backend limits — Max file size: "
+            f"**{format_mib(public_limits.get('max_upload_size_bytes'))}** · "
+            f"Questions/workbook: **{public_limits.get('max_questions_per_workbook', '—')}**"
+        )
+    else:
+        st.caption(
+            "Backend limits are currently unavailable; upload and question limits "
+            "are still enforced by the backend."
+        )
 
 kb_blocked = config.session_mode_enabled and (
     not has_active_session_credentials() or is_session_kb_empty(config)

@@ -10,11 +10,13 @@ from frontend.session import (
     check_session_mode_compatibility,
     ensure_workspace_session,
     handle_workspace_api_error,
+    load_backend_public_limits,
     refresh_workspace_status,
     sync_session_info_after_upload,
 )
 from frontend.ui import (
     compute_sha256_bytes,
+    format_mib,
     get_configured_client,
     get_runtime_config,
     render_api_error,
@@ -38,23 +40,35 @@ if config.session_mode_enabled:
             "Refusing to upload documents."
         )
         st.stop()
+    public_limits = load_backend_public_limits(
+        config, lambda: get_configured_client(config, include_session=False)
+    )
+    if st.session_state.get("workspace_status") == "mismatch":
+        st.error(
+            "Frontend and backend session-mode configurations do not match. "
+            "Refusing to upload documents."
+        )
+        st.stop()
     if st.session_state.get("workspace_status") == "expired":
         st.warning(
             "Your previous workspace session expired. Upload your PDF documents again "
             "to start a new temporary workspace."
         )
     render_privacy_notice()
-    public_limits = st.session_state.get("backend_public_limits")
     if isinstance(public_limits, dict) and public_limits:
-        mb = 1024 * 1024
         st.caption(
             f"Backend limits — Max file size: "
-            f"**{public_limits.get('max_upload_size_bytes', 0) / mb:.1f} MB** · "
+            f"**{format_mib(public_limits.get('max_upload_size_bytes'))}** · "
             f"Files/request: **{public_limits.get('max_upload_files_per_request', '—')}** · "
             f"PDF pages: **{public_limits.get('max_pdf_pages', '—')}** · "
-            f"Docs/session: **{public_limits.get('max_documents_per_session', '—')}** · "
-            f"Vectors/session: **{public_limits.get('max_vectors_per_session', '—')}** · "
-            f"Storage/session: **{public_limits.get('max_session_storage_bytes', 0) / mb:.1f} MB**"
+            f"Docs/workspace: **{public_limits.get('max_documents_per_session', '—')}** · "
+            f"Vectors/workspace: **{public_limits.get('max_vectors_per_session', '—')}** · "
+            f"Storage/workspace: **{format_mib(public_limits.get('max_session_storage_bytes'))}**"
+        )
+    else:
+        st.caption(
+            "Backend limits are currently unavailable; upload and workspace limits "
+            "are still enforced by the backend."
         )
 
 uploader_nonce = int(st.session_state.get("workspace_uploader_nonce", 0))

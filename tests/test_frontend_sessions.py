@@ -24,7 +24,9 @@ from frontend.session import (
     handle_workspace_api_error,
     has_active_session_credentials,
     is_session_kb_empty,
+    load_backend_public_limits,
 )
+from frontend.ui import TEMPORARY_WORKSPACE_WARNING, format_mib
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = REPO_ROOT / "frontend"
@@ -767,3 +769,187 @@ def test_clear_private_workspace_state_resets_everything() -> None:
     assert fake_state["workspace_uploader_nonce"] == 3
     assert fake_state["populated_runs"] == {}
     assert "just_populated_msg" not in fake_state
+
+
+# ---------------------------------------------------------------------------
+# Phase C.3 UI consistency regression tests
+# ---------------------------------------------------------------------------
+
+
+def test_format_mib_units() -> None:
+    assert format_mib(15728640) == "15.0 MiB"
+    assert format_mib(104857600) == "100.0 MiB"
+    assert format_mib(None) == "—"
+    assert format_mib(0) == "—"
+    assert format_mib(-10) == "—"
+    assert format_mib(False) == "—"
+
+
+def test_load_backend_public_limits_lazy_cache_and_failure_handling(tmp_path: Path) -> None:
+    ready_calls = 0
+    mode = {"response": "ok"}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal ready_calls
+        if request.url.path == "/health/ready":
+            ready_calls += 1
+            if mode["response"] == "error":
+                raise httpx.ConnectError("backend down")
+            if mode["response"] == "mismatch":
+                return httpx.Response(
+                    200, json={"status": "ready", "vector_store": "loaded", "total_vectors": 1}
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "status": "ready",
+                    "vector_store": "session_isolated",
+                    "session_mode": True,
+                    "limits": SESSION_LIMITS,
+                },
+            )
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(handler)
+    factory = lambda: BackendAPIClient("http://mock.local", api_key="k", transport=transport)  # noqa: E731
+
+    # Disabled session mode skips readiness probe.
+    fake_state: dict = {}
+    with patch("frontend.session.st.session_state", fake_state):
+        assert load_backend_public_limits(_session_config(tmp_path, enabled=False), factory) is None
+        assert ready_calls == 0
+
+    # Failure sets unavailable sentinel and avoids hammering /health/ready on reruns.
+    mode["response"] = "error"
+    fake_state = {}
+    with patch("frontend.session.st.session_state", fake_state):
+        cfg = _session_config(tmp_path, enabled=True)
+        assert load_backend_public_limits(cfg, factory) is None
+        assert ready_calls == 1
+        assert fake_state["backend_public_limits_unavailable"] is True
+        assert load_backend_public_limits(cfg, factory) is None
+        assert ready_calls == 1
+
+    # Success populates cache and reuses it without extra calls.
+    mode["response"] = "ok"
+    fake_state = {}
+    with patch("frontend.session.st.session_state", fake_state):
+        cfg = _session_config(tmp_path, enabled=True)
+        limits = load_backend_public_limits(cfg, factory)
+        assert limits == SESSION_LIMITS
+        assert ready_calls == 2
+        assert load_backend_public_limits(cfg, factory) == SESSION_LIMITS
+        assert ready_calls == 2
+
+    # Mismatch fails closed without caching limits.
+    mode["response"] = "mismatch"
+    fake_state = {}
+    with patch("frontend.session.st.session_state", fake_state):
+        cfg = _session_config(tmp_path, enabled=True)
+        assert load_backend_public_limits(cfg, factory) is None
+        assert fake_state["workspace_status"] == "mismatch"
+        assert "backend_public_limits" not in fake_state
+
+
+@pytest.mark.parametrize(
+    ("page_rel", "expected_snippets"),
+    [
+        (
+            "app_pages/documents.py",
+            [
+                "15.0 MiB",
+                "Files/request: **3**",
+                "PDF pages: **200**",
+                "Docs/workspace: **5**",
+                "Vectors/workspace: **5000**",
+                "100.0 MiB",
+            ],
+        ),
+        (
+            "app_pages/questionnaires.py",
+            [
+                "15.0 MiB",
+                "Questions/workbook: **25**",
+            ],
+        ),
+    ],
+)
+def test_apptest_direct_navigation_loads_and_caches_limits(
+    tmp_path: Path, page_rel: str, expected_snippets: list[str]
+) -> None:
+    cfg = _session_config(tmp_path, enabled=True)
+    state: dict = {"seq": 0, "sessions": {}, "calls": []}
+    factory = _make_client_factory(_build_session_backend_handler(state))
+
+    with (
+        patch("frontend.ui.get_runtime_config", return_value=cfg),
+        patch("frontend.ui.get_configured_client", side_effect=factory),
+    ):
+        at = AppTest.from_file(str(FRONTEND_DIR / page_rel), default_timeout=10)
+        at.session_state["populated_runs"] = {}
+        at.run()
+        assert not at.exception
+        captions = " ".join(c.value for c in at.caption)
+        for snippet in expected_snippets:
+            assert snippet in captions, f"Missing {snippet!r} in {captions!r}"
+        assert " MB**" not in captions
+        ready_after_first = sum(1 for _, p, _ in state["calls"] if p == "/health/ready")
+        assert ready_after_first == 1
+
+        # Second rerun reuses cached backend_public_limits with no additional /health/ready call.
+        at.run()
+        assert not at.exception
+        ready_after_rerun = sum(1 for _, p, _ in state["calls"] if p == "/health/ready")
+        assert ready_after_rerun == 1
+
+
+@pytest.mark.parametrize("page_rel", ["app_pages/documents.py", "app_pages/questionnaires.py"])
+def test_apptest_readiness_failure_shows_no_invented_limits(tmp_path: Path, page_rel: str) -> None:
+    cfg = _session_config(tmp_path, enabled=True)
+
+    def failing_handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("unreachable")
+
+    factory = _make_client_factory(httpx.MockTransport(failing_handler))
+    with (
+        patch("frontend.ui.get_runtime_config", return_value=cfg),
+        patch("frontend.ui.get_configured_client", side_effect=factory),
+    ):
+        at = AppTest.from_file(str(FRONTEND_DIR / page_rel), default_timeout=10)
+        at.session_state["populated_runs"] = {}
+        at.run()
+        assert not at.exception
+        captions = " ".join(c.value for c in at.caption)
+        assert "currently unavailable" in captions.lower()
+        assert "15.0 MiB" not in captions
+        assert "100.0 MiB" not in captions
+        assert "Questions/workbook" not in captions
+        assert "PDF pages" not in captions
+
+
+def test_apptest_temporary_workspace_warning_in_privacy_notice_and_sidebar(tmp_path: Path) -> None:
+    cfg = _session_config(tmp_path, enabled=True)
+    state: dict = {"seq": 0, "sessions": {}, "calls": []}
+    factory = _make_client_factory(_build_session_backend_handler(state))
+
+    with (
+        patch("frontend.ui.get_runtime_config", return_value=cfg),
+        patch("frontend.ui.get_configured_client", side_effect=factory),
+    ):
+        at = AppTest.from_file(str(APP_ENTRYPOINT), default_timeout=10).run()
+        at.switch_page("app_pages/documents.py").run()
+        assert not at.exception
+        privacy_text = " ".join(info.value for info in at.info)
+        sidebar_captions = " ".join(c.value for c in at.sidebar.caption)
+        assert TEMPORARY_WORKSPACE_WARNING in privacy_text
+        assert "Clear workspace" in privacy_text
+        assert "closing a tab" in privacy_text.lower()
+        assert TEMPORARY_WORKSPACE_WARNING in sidebar_captions
+        assert "Clear workspace" in sidebar_captions
+        assert "closing a tab" in sidebar_captions.lower()
+
+
+def test_compose_frontend_upload_limit_default() -> None:
+    compose_text = (REPO_ROOT / "compose.yaml").read_text(encoding="utf-8")
+    expected = "STREAMLIT_SERVER_MAX_UPLOAD_SIZE: ${STREAMLIT_SERVER_MAX_UPLOAD_SIZE:-15}"
+    assert expected in compose_text

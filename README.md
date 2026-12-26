@@ -618,6 +618,7 @@ The application is containerized as two separate services (`backend` and `fronte
   - Upload limits and Agentic RAG retry caps
 - Frontend-only:
   - `BACKEND_TIMEOUT_SECONDS` (default `180`), `BACKEND_UPLOAD_TIMEOUT_SECONDS` (default `600`), `BACKEND_HEALTH_TIMEOUT_SECONDS` (default `10`)
+  - `STREAMLIT_SERVER_MAX_UPLOAD_SIZE` (default `15`, in binary MiB — must be kept synchronized with backend `MAX_UPLOAD_SIZE_BYTES=15728640`, i.e., 15 MiB, so the browser uploader matches backend validation)
 
 ### Build, Start, Health, Logs, Restart & Stop (Windows PowerShell)
 ```powershell
@@ -693,7 +694,7 @@ For zero-cost hybrid deployment (Streamlit Community Cloud frontend + Oracle Clo
   - Resource limits: `MAX_UPLOAD_SIZE_BYTES=52428800` (50 MB), `MAX_PDF_PAGES=1000`, `MAX_UPLOAD_FILES_PER_REQUEST=10`, `MAX_QUESTIONS_PER_WORKBOOK=25`, `MAX_LLM_CALLS_PER_WORKBOOK=60`
 - **Production deployment** (`.env.production.example` and `compose.yaml` defaults):
   - `ENVIRONMENT=production`, `API_AUTH_ENABLED=true`, `API_DOCS_ENABLED=false` (disables `/docs`, `/redoc`, `/openapi.json`), `DEMO_MODE=true`
-  - Resource limits: `MAX_UPLOAD_SIZE_BYTES=15728640` (15 MB), `MAX_PDF_PAGES=200`, `MAX_UPLOAD_FILES_PER_REQUEST=3`, `MAX_QUESTIONS_PER_WORKBOOK=25`, `MAX_LLM_CALLS_PER_WORKBOOK=60`
+  - Resource limits: `MAX_UPLOAD_SIZE_BYTES=15728640` (15 MiB), `STREAMLIT_SERVER_MAX_UPLOAD_SIZE=15` (15 MiB frontend uploader limit; keep synchronized with `MAX_UPLOAD_SIZE_BYTES`), `MAX_PDF_PAGES=200`, `MAX_UPLOAD_FILES_PER_REQUEST=3`, `MAX_QUESTIONS_PER_WORKBOOK=25`, `MAX_LLM_CALLS_PER_WORKBOOK=60`
   - Rate limits (global per endpoint): `RATE_LIMIT_ENABLED=true`, `RATE_LIMIT_ANSWERS_PER_MINUTE=5`, `RATE_LIMIT_POPULATE_PER_MINUTE=2`, `RATE_LIMIT_UPLOAD_PER_MINUTE=2` (`429 Too Many Requests` with `Retry-After`)
   - Concurrency guard (non-queuing): `MAX_CONCURRENT_EXPENSIVE_OPS=2` (`503 Service Unavailable` with `Retry-After: 5` when busy)
   - Backend port remains bound to `127.0.0.1:8000:8000` on the host; terminate TLS in front of localhost with Caddy/Nginx or Cloudflare Tunnel.
@@ -821,15 +822,17 @@ Integrates the multipage Streamlit frontend with the backend temporary session l
 
 ### Session Lifecycle & Isolation (`frontend/session.py`)
 - Session credentials (`workspace_session_id`, `workspace_session_token`) live strictly in each browser user's server-side `st.session_state` — never in module globals, shared Streamlit caches (`@st.cache_data` / `@st.cache_resource`), query parameters, URLs, logs, or persistent files.
+- **Temporary workspace behavior**: Because session credentials are bound to a single Streamlit WebSocket connection, refreshing the page or opening a new tab starts a separate, empty workspace. Closing a tab may leave its previous backend workspace active until automatic expiry (`SESSION_IDLE_TIMEOUT_SECONDS` / `SESSION_MAX_LIFETIME_SECONDS`). Download generated workbooks and use **Clear workspace** before leaving.
 - `BackendAPIClient` attaches `X-Session-ID` and `X-Session-Token` per request via fresh `httpx.Client` instances (zero shared mutable headers) on session status, session deletion, document upload, answer generation, and questionnaire population. Public health probes omit both `X-API-Key` and session headers.
 - Sessions are created **lazily** (when starting a workspace or uploading PDFs) with zero automatic retries on creation, upload, answer generation, or workbook population.
 - **Fail-closed compatibility check**: Frontend compares `SESSION_MODE_ENABLED` against backend `GET /health/ready` (`session_mode` / `vector_store == "session_isolated"`). Mismatches refuse to proceed and never silently downgrade to shared-corpus mode.
 - **Idle-expiry safe**: The frontend never background-polls `GET /api/v1/sessions/current`. Status refreshes only on explicit user action or after successful uploads.
 
 ### UI Changes in Session Mode
-- **Sidebar Workspace controls**: Status badge, doc/vector counts, expiry timestamp, manual refresh, confirmed **Clear workspace** (`DELETE /api/v1/sessions/current`), and **Start new workspace**. Active operations returning `409 Conflict` keep credentials intact without claiming backend deletion; transient outages (`503`/timeout/connection) preserve credentials for later retry.
-- **Document Management**: Displays an honest temporary-workspace privacy notice before upload, shows backend-reported public limits from `/health/ready`, deduplicates repeated upload batches across reruns, resets uploader widgets via nonce on workspace clear/expiry, and syncs/refreshes session KB status after indexing.
-- **Ask AI & Questionnaire Prepopulation**: Disable generation/population when the session knowledge base is empty, keep results and downloaded `.xlsx` bytes strictly in `st.session_state`, and clear stale private state on `401` session expiry (without clearing credentials on `BACKEND_API_KEY` `401` failures).
+- **Sidebar Workspace controls**: Status badge, temporary-workspace warning, doc/vector counts, expiry timestamp, manual refresh, confirmed **Clear workspace** (`DELETE /api/v1/sessions/current`), and **Start new workspace**. Active operations returning `409 Conflict` keep credentials intact without claiming backend deletion; transient outages (`503`/timeout/connection) preserve credentials for later retry.
+- **Document Management**: Displays the temporary-workspace privacy notice before upload, lazily loads and caches backend-reported public limits from `/health/ready` (displayed in binary `MiB` even on direct navigation without visiting Dashboard), deduplicates repeated upload batches across reruns, resets uploader widgets via nonce on workspace clear/expiry, and syncs/refreshes session KB status after indexing.
+- **Questionnaire Prepopulation**: Lazily loads and caches backend-reported upload and question-count limits from `/health/ready` (displayed in binary `MiB` even on direct navigation without visiting Dashboard), disables generation/population when the session knowledge base is empty, keeps results and downloaded `.xlsx` bytes strictly in `st.session_state`, and clears stale private state on `401` session expiry (without clearing credentials on `BACKEND_API_KEY` `401` failures).
+- **Ask AI**: Disables generation when the session knowledge base is empty and keeps results strictly in `st.session_state`.
 - **Public Deployment Restrictions**: In session mode, the Evaluation Dashboard is hidden from navigation and guarded at page load, and internal backend URLs / local evaluation report paths are omitted from the UI. `GEMINI_API_KEY` is never passed to the frontend.
 
 ### Error Handling
