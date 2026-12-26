@@ -6,6 +6,15 @@ services:
     image: intelligent-questionnaire-rag-backend:local
     restart: unless-stopped
     stop_grace_period: 30s
+    mem_limit: 4g
+    mem_reservation: 1g
+    memswap_limit: 5g
+    pids_limit: 256
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -102,6 +111,15 @@ services:
     image: intelligent-questionnaire-rag-frontend:local
     restart: unless-stopped
     stop_grace_period: 20s
+    mem_limit: 1536m
+    mem_reservation: 256m
+    memswap_limit: 2g
+    pids_limit: 128
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     security_opt:
       - no-new-privileges:true
     cap_drop:

@@ -25,8 +25,24 @@ from app.core.config import Settings, settings
 from app.core.security import verify_api_key
 from app.services.session_manager import SessionManager, session_manager
 
-logger = logging.getLogger("app")
+logger = logging.getLogger("app.lifecycle")
+request_logger = logging.getLogger("app.requests")
+_OPERATIONAL_LOGGERS = ("app.requests", "app.lifecycle", "app.services.session_manager")
 _SAFE_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _configure_operational_logging() -> None:
+    """Enable INFO logs on exact operational leaf loggers only (never on parent 'app')."""
+    formatter = logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s")
+    for name in _OPERATIONAL_LOGGERS:
+        target = logging.getLogger(name)
+        target.setLevel(logging.INFO)
+        target.propagate = False
+        if not any(getattr(h, "_app_ops_handler", False) for h in target.handlers):
+            handler = logging.StreamHandler()
+            handler.setFormatter(formatter)
+            handler._app_ops_handler = True  # type: ignore[attr-defined]
+            target.addHandler(handler)
 
 
 async def _session_cleanup_loop(
@@ -113,6 +129,7 @@ lifespan = _build_lifespan(settings)
 def create_application(app_settings: Settings | None = None) -> FastAPI:
     """Application factory creating and configuring the FastAPI instance."""
     cfg = app_settings or settings
+    _configure_operational_logging()
     application = FastAPI(
         title=cfg.PROJECT_NAME,
         version=cfg.VERSION,
@@ -150,13 +167,14 @@ def create_application(app_settings: Settings | None = None) -> FastAPI:
         request.state.request_id = request_id
         response = await call_next(request)
         response.headers["X-Request-ID"] = request_id
-        logger.info(
-            "method=%s path=%s status=%d request_id=%s",
-            request.method,
-            request.url.path,
-            response.status_code,
-            request_id,
-        )
+        if request.url.path != "/health" and not request.url.path.startswith("/health/"):
+            request_logger.info(
+                "method=%s path=%s status=%d request_id=%s",
+                request.method,
+                request.url.path,
+                response.status_code,
+                request_id,
+            )
         return response
 
     @application.exception_handler(StarletteHTTPException)
