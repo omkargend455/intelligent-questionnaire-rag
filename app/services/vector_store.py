@@ -316,7 +316,7 @@ class FaissVectorStore:
                     try:
                         os.replace(backup_index_path, index_path)
                     except OSError:
-                        logger.error("Failed to restore index backup in '%s'.", target_dir)
+                        logger.error("Failed to restore FAISS index backup.")
                 raise VectorStoreError(
                     f"Failed to persist FAISS vector store to '{target_dir}': {type(exc).__name__}"
                 ) from exc
@@ -325,11 +325,7 @@ class FaissVectorStore:
                     if tmp_file.exists():
                         tmp_file.unlink(missing_ok=True)
 
-            logger.info(
-                "Persisted FAISS index (%d vectors) to '%s'.",
-                self.total_vectors,
-                target_dir,
-            )
+            logger.info("Persisted FAISS index (%d vectors).", self.total_vectors)
             return target_dir
 
     @classmethod
@@ -380,9 +376,5 @@ class FaissVectorStore:
                 )
             seen_ids.add(cid)
 
-        logger.info(
-            "Loaded FAISS index (%d vectors) from '%s'.",
-            index.ntotal,
-            target_dir,
-        )
+        logger.info("Loaded FAISS index (%d vectors).", index.ntotal)
         return cls(index=index, records=records)

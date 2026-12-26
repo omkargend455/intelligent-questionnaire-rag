@@ -159,9 +159,8 @@ class AnswerGenerator:
             )
         except LLMProviderError as exc:
             logger.warning(
-                "Answer generation failed via LLM provider (code=%s, question_id=%s).",
+                "Answer generation failed via LLM provider (code=%s).",
                 exc.error_code,
-                question_id,
             )
             return self._abstention_response(
                 question_text=cleaned_question,
@@ -176,9 +175,8 @@ class AnswerGenerator:
 
         if invalid_ids:
             logger.warning(
-                "Rejected LLM response containing unsupplied chunk IDs (count=%d, question_id=%s).",
+                "Rejected LLM response containing unsupplied chunk IDs (count=%d).",
                 len(invalid_ids),
-                question_id,
             )
             return self._abstention_response(
                 question_text=cleaned_question,
@@ -206,9 +204,8 @@ class AnswerGenerator:
 
         if not citations:
             logger.warning(
-                "Rejected LLM response with status='%s' but zero valid citations (question_id=%s).",
+                "Rejected LLM response with status='%s' but zero valid citations.",
                 payload.status,
-                question_id,
             )
             return self._abstention_response(
                 question_text=cleaned_question,

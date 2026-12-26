@@ -126,9 +126,14 @@ def test_request_logging_emits_correlation_id_suppresses_health_and_hides_secret
         assert del_resp.status_code == 200
 
         output = stream.getvalue()
-        assert "req_log_create_1" in output
-        assert "req_log_ans_1" in output
-        assert "req_log_del_1" in output
+        # Client-supplied X-Request-ID is preserved on responses, never emitted in logs.
+        assert resp.headers.get("X-Request-ID") == "req_log_create_1"
+        assert del_resp.headers.get("X-Request-ID") == "req_log_del_1"
+        assert "req_log_create_1" not in output
+        assert "req_log_ans_1" not in output
+        assert "req_log_del_1" not in output
+        assert "log_id=" in output
+        assert "route=/sessions" in output
         assert f"Created session session_id={session_id}" in output
         assert f"Deleted session session_id={session_id}" in output
         assert secret_api_key not in output

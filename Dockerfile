@@ -42,5 +42,7 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=5).read()"
 
-# Single Uvicorn worker required because FAISS directory locks are process-local
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
+# Single Uvicorn worker required because FAISS directory locks are process-local.
+# Disable Uvicorn access logs because app.requests logs method/path/status/request_id
+# without query strings (avoiding sheet_name/question_column leakage) or health spam.
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--no-access-log"]

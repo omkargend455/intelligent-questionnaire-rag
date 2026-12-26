@@ -16,6 +16,11 @@ from app.services.file_validation import sanitize_filename
 
 logger = logging.getLogger("app.services.pdf_parser")
 
+# Suppress MuPDF's raw C-level stderr/stdout messages, which bypass Python logging
+# and can emit untrusted PDF object fragments on malformed uploads.
+pymupdf.TOOLS.mupdf_display_errors(False)
+pymupdf.TOOLS.mupdf_display_warnings(False)
+
 PDF_MAGIC_HEADER = b"%PDF-"
 
 
@@ -35,7 +40,7 @@ def parse_pdf_bytes(
     page_limit = max_pages if max_pages is not None else settings.MAX_PDF_PAGES
 
     if not file_bytes.lstrip().startswith(PDF_MAGIC_HEADER):
-        logger.warning("Rejected '%s': missing PDF magic header.", safe_filename)
+        logger.warning("Rejected uploaded PDF: missing PDF magic header.")
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"File '{safe_filename}' is not a valid PDF document.",
@@ -44,7 +49,7 @@ def parse_pdf_bytes(
     try:
         doc = pymupdf.open(stream=file_bytes, filetype="pdf")
     except (pymupdf.FileDataError, RuntimeError, ValueError) as exc:
-        logger.warning("Failed to open PDF '%s': %s", safe_filename, type(exc).__name__)
+        logger.warning("Failed to open uploaded PDF (%s).", type(exc).__name__)
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=(
@@ -54,7 +59,7 @@ def parse_pdf_bytes(
 
     try:
         if doc.needs_pass:
-            logger.warning("Rejected password-protected PDF '%s'.", safe_filename)
+            logger.warning("Rejected password-protected PDF upload.")
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=(
@@ -99,8 +104,7 @@ def parse_pdf_bytes(
         document_id = _build_document_id(file_bytes, safe_filename)
 
         logger.info(
-            "Processed PDF '%s' (id=%s, pages=%d, pages_with_text=%d, requires_ocr=%s)",
-            safe_filename,
+            "Processed PDF (id=%s, pages=%d, pages_with_text=%d, requires_ocr=%s)",
             document_id,
             total_pages,
             pages_with_text,

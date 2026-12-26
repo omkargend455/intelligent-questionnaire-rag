@@ -266,11 +266,7 @@ def populate_questionnaire_workbook(
 
         output_buffer = io.BytesIO()
         wb.save(output_buffer)
-        logger.info(
-            "Populated %d question rows in worksheet '%s'.",
-            len(questions),
-            worksheet_name,
-        )
+        logger.info("Populated %d question rows in workbook.", len(questions))
         return output_buffer.getvalue()
     finally:
         wb.close()

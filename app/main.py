@@ -31,6 +31,13 @@ _OPERATIONAL_LOGGERS = ("app.requests", "app.lifecycle", "app.services.session_m
 _SAFE_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
+def _log_route_label(request: Request) -> str:
+    """Return the matched FastAPI route template, or a fixed safe label for unmatched routes."""
+    route = request.scope.get("route")
+    route_path = getattr(route, "path", None)
+    return route_path if isinstance(route_path, str) else "<unmatched>"
+
+
 def _configure_operational_logging() -> None:
     """Enable INFO logs on exact operational leaf loggers only (never on parent 'app')."""
     formatter = logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -164,16 +171,39 @@ def create_application(app_settings: Settings | None = None) -> FastAPI:
         request_id = (
             incoming_id if _SAFE_REQUEST_ID_RE.match(incoming_id) else uuid.uuid4().hex
         )
+        # Keep client-supplied X-Request-ID in API responses for compatibility, but log only a
+        # separate server-generated correlation ID so client text cannot enter operational logs.
+        log_id = uuid.uuid4().hex
         request.state.request_id = request_id
-        response = await call_next(request)
+        request.state.log_id = log_id
+        try:
+            response = await call_next(request)
+        except Exception as exc:
+            # Handle before Starlette's ServerErrorMiddleware re-raises raw exception
+            # messages and tracebacks into uvicorn.error logs.
+            logger.error(
+                "Unhandled exception method=%s route=%s log_id=%s error_type=%s",
+                request.method,
+                _log_route_label(request),
+                log_id,
+                type(exc).__name__,
+            )
+            response = JSONResponse(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                content={
+                    "detail": "Internal server error occurred.",
+                    "error_code": "internal_server_error",
+                    "request_id": request_id,
+                },
+            )
         response.headers["X-Request-ID"] = request_id
         if request.url.path != "/health" and not request.url.path.startswith("/health/"):
             request_logger.info(
-                "method=%s path=%s status=%d request_id=%s",
+                "method=%s route=%s status=%d log_id=%s",
                 request.method,
-                request.url.path,
+                _log_route_label(request),
                 response.status_code,
-                request_id,
+                log_id,
             )
         return response
 
@@ -214,11 +244,12 @@ def create_application(app_settings: Settings | None = None) -> FastAPI:
     @application.exception_handler(Exception)
     async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
         request_id = getattr(request.state, "request_id", None)
+        log_id = getattr(request.state, "log_id", None)
         logger.error(
-            "Unhandled exception method=%s path=%s request_id=%s error_type=%s",
+            "Unhandled exception method=%s route=%s log_id=%s error_type=%s",
             request.method,
-            request.url.path,
-            request_id,
+            _log_route_label(request),
+            log_id,
             type(exc).__name__,
         )
         return JSONResponse(

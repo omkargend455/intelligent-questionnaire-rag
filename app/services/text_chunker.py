@@ -89,8 +89,7 @@ def chunk_document(
             doc_chunk_index += 1
 
     logger.info(
-        "Chunked document '%s' (id=%s, pages=%d) into %d chunks.",
-        doc_meta.filename,
+        "Chunked document (id=%s, pages=%d) into %d chunks.",
         doc_meta.document_id,
         doc_meta.total_pages,
         len(chunks),

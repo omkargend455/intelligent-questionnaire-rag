@@ -111,7 +111,10 @@ def parse_questionnaire_bytes(
     try:
         wb = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True, read_only=False)
     except (BadZipFile, InvalidFileException, KeyError, ValueError) as exc:
-        logger.warning("Failed to open workbook '%s' due to format corruption: %s", filename, exc)
+        logger.warning(
+            "Failed to open workbook due to format corruption (%s).",
+            type(exc).__name__,
+        )
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=(
@@ -120,7 +123,7 @@ def parse_questionnaire_bytes(
             ),
         ) from exc
     except Exception as exc:
-        logger.warning("Unexpected error reading workbook '%s': %s", filename, exc)
+        logger.warning("Unexpected error reading workbook (%s).", type(exc).__name__)
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Malformed Excel workbook could not be processed.",
@@ -207,13 +210,7 @@ def parse_questionnaire_bytes(
                 ),
             )
 
-        logger.info(
-            "Successfully extracted %d questions from '%s' (sheet: '%s', col: '%s')",
-            len(extracted_questions),
-            filename,
-            ws.title,
-            resolved_col_label,
-        )
+        logger.info("Successfully extracted %d questions from workbook.", len(extracted_questions))
 
         return QuestionnaireUploadResponse(
             metadata=QuestionnaireMetadata(

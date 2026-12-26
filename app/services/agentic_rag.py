@@ -268,9 +268,7 @@ class AgenticRAGWorkflow:
         )
 
         logger.info(
-            "stage=analyze_question question_id=%s keyword_count=%d "
-            "multi_part=%s effective_top_k=%d",
-            state.get("question_id"),
+            "stage=analyze_question keyword_count=%d multi_part=%s effective_top_k=%d",
             len(keywords),
             is_multi_part,
             effective_top_k,
@@ -309,8 +307,7 @@ class AgenticRAGWorkflow:
             )
 
         logger.info(
-            "stage=retrieve_evidence question_id=%s attempt=%d retrieved_chunks=%d",
-            state.get("question_id"),
+            "stage=retrieve_evidence attempt=%d retrieved_chunks=%d",
             attempts,
             len(chunks),
         )
@@ -325,8 +322,7 @@ class AgenticRAGWorkflow:
         if not chunks:
             reason = "No chunks retrieved from vector store."
             logger.info(
-                "stage=evaluate_evidence question_id=%s sufficient=False reason=%s",
-                state.get("question_id"),
+                "stage=evaluate_evidence sufficient=False reason=%s",
                 reason,
             )
             return {"evidence_sufficient": False, "evidence_eval_reason": reason}
@@ -338,8 +334,7 @@ class AgenticRAGWorkflow:
                 f"below threshold {self.min_evidence_score:.3f}."
             )
             logger.info(
-                "stage=evaluate_evidence question_id=%s sufficient=False top_score=%.3f",
-                state.get("question_id"),
+                "stage=evaluate_evidence sufficient=False top_score=%.3f",
                 top_score,
             )
             return {"evidence_sufficient": False, "evidence_eval_reason": reason}
@@ -354,15 +349,13 @@ class AgenticRAGWorkflow:
                     f"Keyword overlap {overlap:.2f} below threshold {self.min_keyword_overlap:.2f}."
                 )
                 logger.info(
-                    "stage=evaluate_evidence question_id=%s sufficient=False overlap=%.2f",
-                    state.get("question_id"),
+                    "stage=evaluate_evidence sufficient=False overlap=%.2f",
                     overlap,
                 )
                 return {"evidence_sufficient": False, "evidence_eval_reason": reason}
 
         logger.info(
-            "stage=evaluate_evidence question_id=%s sufficient=True top_score=%.3f",
-            state.get("question_id"),
+            "stage=evaluate_evidence sufficient=True top_score=%.3f",
             top_score,
         )
         return {
@@ -392,8 +385,7 @@ class AgenticRAGWorkflow:
                 max_attempts=remaining,
             )
             logger.info(
-                "stage=rewrite_query question_id=%s llm_calls_consumed=%d",
-                state.get("question_id"),
+                "stage=rewrite_query llm_calls_consumed=%d",
                 calls_consumed,
             )
             return {
@@ -403,8 +395,7 @@ class AgenticRAGWorkflow:
         except LLMProviderError as exc:
             calls_consumed = max(0, getattr(exc, "attempts_used", 1))
             logger.warning(
-                "stage=rewrite_query question_id=%s provider_error=%s",
-                state.get("question_id"),
+                "stage=rewrite_query provider_error=%s",
                 exc.error_code,
             )
             return {
@@ -449,8 +440,7 @@ class AgenticRAGWorkflow:
                 max_attempts=remaining,
             )
             logger.info(
-                "stage=generate_answer question_id=%s attempt=%d llm_calls_consumed=%d",
-                state.get("question_id"),
+                "stage=generate_answer attempt=%d llm_calls_consumed=%d",
                 attempts,
                 calls_consumed,
             )
@@ -462,8 +452,7 @@ class AgenticRAGWorkflow:
         except LLMProviderError as exc:
             calls_consumed = max(0, getattr(exc, "attempts_used", 1))
             logger.warning(
-                "stage=generate_answer question_id=%s attempt=%d provider_error=%s",
-                state.get("question_id"),
+                "stage=generate_answer attempt=%d provider_error=%s",
                 attempts,
                 exc.error_code,
             )
@@ -489,8 +478,7 @@ class AgenticRAGWorkflow:
 
         if payload.status == "insufficient_evidence":
             logger.info(
-                "stage=validate_answer question_id=%s passed=True status=insufficient_evidence",
-                state.get("question_id"),
+                "stage=validate_answer passed=True status=insufficient_evidence",
             )
             return {
                 "validation_passed": True,
@@ -509,8 +497,7 @@ class AgenticRAGWorkflow:
 
         passed = len(issues) == 0
         logger.info(
-            "stage=validate_answer question_id=%s passed=%s issue_count=%d",
-            state.get("question_id"),
+            "stage=validate_answer passed=%s issue_count=%d",
             passed,
             len(issues),
         )
@@ -556,9 +543,8 @@ class AgenticRAGWorkflow:
                 new_chunks_added += 1
 
         logger.info(
-            "stage=recover_partial_evidence question_id=%s recovery_attempt=%d "
+            "stage=recover_partial_evidence recovery_attempt=%d "
             "new_chunks_added=%d total_chunks=%d",
-            state.get("question_id"),
             recovery_attempts,
             new_chunks_added,
             len(merged_chunks),
@@ -698,10 +684,9 @@ class AgenticRAGWorkflow:
             )
 
         logger.info(
-            "stage=finalize_response question_id=%s outcome=%s retrieval_attempts=%d "
+            "stage=finalize_response outcome=%s retrieval_attempts=%d "
             "generation_attempts=%d partial_recovery_attempts=%d llm_calls_used=%d "
             "validation_passed=%s",
-            question_id,
             response.workflow_outcome,
             retrieval_attempts,
             generation_attempts,
