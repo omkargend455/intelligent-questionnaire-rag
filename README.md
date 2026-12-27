@@ -10,9 +10,11 @@ A document intelligence web application that automates security and compliance q
 ![Google Gemini](https://img.shields.io/badge/Google%20Gemini-3.5--flash--lite-4285F4?logo=google&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
 ![AWS EC2](https://img.shields.io/badge/AWS-EC2-FF9900?logo=amazonec2&logoColor=white)
-![Tests](https://img.shields.io/badge/Tests-241%20passed-2EA44F)
+![Tests](https://img.shields.io/badge/Tests-247%20passed-2EA44F)
 
-**Live Demo:** [https://intelligent-questionnaire.duckdns.org](https://intelligent-questionnaire.duckdns.org) *(restricted access — requires demo credentials via HTTP Basic Authentication)*
+**Live Demo:** [https://intelligent-questionnaire.duckdns.org](https://intelligent-questionnaire.duckdns.org) *(open-access public demonstration — no username or password required; **not** an enterprise production service)*
+
+> **Public Demo Privacy Notice:** This is a public demonstration using Google Gemini's free tier. Your questions and relevant excerpts from uploaded documents may be sent to Google Gemini for AI processing. **Do not upload confidential, sensitive, personal, or proprietary information.** Use only public or synthetic test documents. See the [Gemini API Additional Terms of Service](https://aistudio.google.com/docs/terms). Workspaces are temporary and isolated per browser session; download your results and click **Clear workspace** before leaving.
 
 **Documentation:** [Architecture](docs/ARCHITECTURE.md) · [Deployment](docs/DEPLOYMENT.md) · [Operations](docs/OPERATIONS.md) · [Testing](docs/TESTING.md)
 
@@ -42,7 +44,7 @@ This system replaces manual lookup with a grounded, auditable pipeline:
 - **Deterministic LLM Cost & Retry Control:** Disables `google-genai` SDK transport retries (`attempts=1`) so application-level exponential backoff (`429`/`503` only) and hard caps (`6` LLM calls/question, `60` calls/workbook) remain authoritative.
 - **Isolated Temporary Workspaces:** SHA-256-hashed session tokens verified in constant time, dedicated per-session FAISS directories, per-session operation leases (`HTTP 409`), storage/disk reservations (`HTTP 413`/`507`), and automatic expiry cleanup.
 - **Privacy-Safe Logging Safeguards:** Implemented safeguards verified through testing disable Uvicorn access logs, suppress PyMuPDF stderr diagnostics, log matched route templates with server-generated `log_id` values, and exclude filenames, sheet names, query strings, prompts, answers, API keys, and tokens from tested operational log paths.
-- **Hardened Single-Host Deployment:** Non-root containers (`uid 10001`), localhost-only ports, Nginx TLS 1.2/1.3 reverse proxy, HTTP Basic Auth, split static/application rate limiting, UFW firewall, and key-only SSH.
+- **Hardened Single-Host Deployment:** Non-root containers (`uid 10001`), localhost-only ports, Nginx TLS 1.2/1.3 reverse proxy, split static/application rate limiting, retained backend API/session authentication, UFW firewall, and key-only SSH.
 
 ---
 
@@ -50,14 +52,14 @@ This system replaces manual lookup with a grounded, auditable pipeline:
 
 ```mermaid
 flowchart LR
-    User["Browser (HTTPS / WSS)"] --> Nginx["Nginx Reverse Proxy (TLS 1.2/1.3, Basic Auth, Rate Limits)"]
+    User["Public Visitor (HTTPS / WSS)"] --> Nginx["Nginx Reverse Proxy (TLS 1.2/1.3, auth_basic off, Rate Limits)"]
     Nginx -->|"HTTP/1.1 + WS (127.0.0.1:8501)"| FE["Streamlit Frontend (non-root uid 10001)"]
     FE -->|"HTTPX + X-API-Key + X-Session-* (rag_internal)"| BE["FastAPI Backend (--workers 1, uid 10001)"]
     BE --> Parse["PyMuPDF / OpenPyXL (in-memory)"]
     BE --> Emb["all-MiniLM-L6-v2 (CPU, HF cache volume)"]
     BE --> Sess["session_store/sess_* (ephemeral FAISS)"]
     BE -.->|"Shared mode only"| Shared["vector_store/ (FAISS)"]
-    BE --> Gemini["Google Gemini API"]
+    BE --> Gemini["Google Gemini API (Free Tier)"]
 ```
 
 Deep dive: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
@@ -103,7 +105,7 @@ flowchart TD
 | **Retrieval & Embeddings** | LangChain Text Splitters, LangChain HuggingFace, `sentence-transformers/all-MiniLM-L6-v2`, CPU-only PyTorch, `faiss-cpu` (`IndexFlatIP`) |
 | **Agentic Orchestration & LLM** | LangGraph, Google Gemini (`google-genai`, default `gemini-3.5-flash-lite`, `thinking_level=MEDIUM`) |
 | **Containerization & Edge** | Docker, Docker Compose v2, Nginx `1.24.0`, Certbot (Let's Encrypt), DuckDNS |
-| **Cloud & Host Security** | AWS EC2 (`m7i-flex.large`, Ubuntu 24.04 LTS), AWS Security Group, UFW, OpenSSH hardening, `htpasswd` (bcrypt) |
+| **Cloud & Host Security** | AWS EC2 (`m7i-flex.large`, Ubuntu 24.04 LTS), AWS Security Group, UFW, OpenSSH hardening, `htpasswd` (bcrypt, loopback/rollback) |
 | **Testing & Quality** | Pytest, Ruff, `streamlit.testing.v1.AppTest` |
 
 ---
@@ -192,7 +194,7 @@ Access the local frontend at `http://127.0.0.1:8501` and backend readiness at `h
 
 The live demo runs on a single AWS EC2 instance (`m7i-flex.large`, 2 vCPU, 8 GiB RAM, 30 GB `gp3` + 2 GiB swap, Ubuntu 24.04 LTS, `ap-south-1`):
 
-- **Edge:** Nginx `1.24.0` terminates TLS 1.2/1.3 (Let's Encrypt via Certbot + DuckDNS hostname), redirects HTTP to HTTPS while preserving `/.well-known/acme-challenge/`, enforces HTTP Basic Auth on all application routes, strips upstream `Authorization` headers, and returns `404` on `/api/` and dotfiles.
+- **Edge:** Nginx `1.24.0` terminates TLS 1.2/1.3 (Let's Encrypt via Certbot + DuckDNS hostname), redirects HTTP to HTTPS while preserving `/.well-known/acme-challenge/`, serves the public Streamlit app with `auth_basic off` (while preserving loopback Basic Auth and `.htpasswd` for rollback), strips upstream `Authorization` headers, and returns `404` on `/api/` and dotfiles.
 - **Containers:** `backend` (`4g` mem, `256` PIDs) and `frontend` (`1536m` mem, `128` PIDs) run as non-root `uid 10001` with `cap_drop: [ALL]`, `no-new-privileges`, `json-file` log rotation (`10m` × `3`), and localhost-only bindings (`127.0.0.1:8000` and `127.0.0.1:8501`).
 - **Host Controls:** AWS security group restricts SSH (`22/tcp`) to the administrator IPv4 `/32` and allows only `80`/`443` publicly; UFW is active (`deny incoming`), and SSH is hardened for key-only auth (`AllowUsers ubuntu`).
 
@@ -202,7 +204,7 @@ Full setup, update, and rollback instructions: [docs/DEPLOYMENT.md](docs/DEPLOYM
 
 ## Security, Workspace Isolation & Resource Protection
 
-- **Two-layer access control:** Public HTTPS requires Nginx Basic Auth (bcrypt); backend API routes enforce constant-time `X-API-Key` plus `X-Session-ID` / `X-Session-Token` verification. `GEMINI_API_KEY` is never exposed to the frontend container.
+- **Layered backend protection:** Public HTTPS allows anonymous visitors to load the Streamlit demo without a username or password, while backend API routes still enforce constant-time `X-API-Key` plus `X-Session-ID` / `X-Session-Token` verification. FastAPI (`127.0.0.1:8000`) and Streamlit (`127.0.0.1:8501`) are not exposed directly, and `GEMINI_API_KEY` is never passed to the frontend container. Private loopback Nginx (`127.0.0.1:80`) retains HTTP Basic Auth.
 - **Temporary workspace lifecycle:** Session credentials live strictly in server-side `st.session_state` (no cookies, `localStorage`, or shared Streamlit caches). Refreshing the page or opening a new tab starts a separate empty workspace. Closing a tab may leave its backend workspace active until idle (`3600s`) or max-lifetime (`14400s`) expiry; use **Clear workspace** before leaving.
 - **Bounded resources:** Nginx separates static asset limits (`100r/s`, `burst=200`, `64` conns) from app/WebSocket limits (`10r/s`, `burst=30`, `20` conns) with a `50m` body limit. FastAPI enforces process-local rate limits, a non-queued global concurrency guard (`2` concurrent expensive ops → `503`), per-session operation leases (`1` op → `409`), and storage/free-disk checks (`413`/`507`).
 - **Synchronized upload limits:** Production enforces `15 MiB` per file in both Streamlit (`STREAMLIT_SERVER_MAX_UPLOAD_SIZE=15`) and FastAPI (`MAX_UPLOAD_SIZE_BYTES=15728640`).
@@ -213,9 +215,9 @@ Full setup, update, and rollback instructions: [docs/DEPLOYMENT.md](docs/DEPLOYM
 
 | Verification Type | Result | Scope |
 |---|---|---|
-| **Automated tests (`pytest`)** | **241 / 241 passed** | Unit, API, RAG, citation, logging privacy, session isolation, and Streamlit `AppTest` flows (mocked external services; 1 pre-existing LangChain `JsonPlusSerializer` deprecation warning) |
+| **Automated tests (`pytest`)** | **247 / 247 passed** | Unit, API, RAG, citation, logging privacy, session isolation, privacy notices, and Streamlit `AppTest` flows (mocked external services; 1 pre-existing LangChain `JsonPlusSerializer` deprecation warning) |
 | **Static analysis (`ruff`)** | **Passed** | Clean across `app`, `tests`, `frontend`, and `scripts` |
-| **Manual browser acceptance** | **25 / 25 passed** | Live HTTPS demo covering Basic Auth, direct-page `MiB` limits, `15 MB` uploaders, PDF indexing, Agentic RAG, citations, `.xlsx` export, refresh/new-tab behavior, incognito isolation, and workspace deletion |
+| **Manual browser checks** | **42 cumulative checks passed** | `25` Phase C checks + `6` Phase E.1.2 privacy checks + `11` Phase E.3 anonymous-access checks *(not necessarily 42 unique test scenarios)* |
 
 Run locally:
 
@@ -231,16 +233,18 @@ Detailed breakdown across automated, simulated, live infrastructure, and manual 
 
 ## Known Limitations
 
-This project is built as a **restricted-access portfolio and academic demonstration**, not an enterprise-production platform. Key limitations include:
+This project is built as an **open-access public portfolio and academic demonstration**, not an enterprise-production platform. Key limitations include:
 
-- **Demo authentication only:** Uses Nginx HTTP Basic Auth and a single shared backend `API_KEY` rather than SSO/OIDC/RBAC or per-user audit trails.
+- **Anonymous public access (no user accounts):** Anonymous visitors access the Streamlit frontend without a login. The backend `API_KEY` remains strictly server-side for frontend-to-backend calls and is never exposed to visitors, and individual workspaces use separate per-session credentials (`X-Session-ID` and `X-Session-Token`). Enterprise SSO, OIDC, and RBAC are not implemented.
 - **Temporary workspaces reset on refresh:** Refreshing the page or opening a new tab starts a separate empty workspace; abandoned tabs remain until automatic expiry (`3600s` idle / `14400s` max lifetime).
+- **Session-slot exhaustion & shared fairness:** `MAX_ACTIVE_SESSIONS=10` and process-local global rate limits / concurrency (`2` expensive ops → `503`) are shared across all anonymous visitors.
 - **Single-worker architecture:** `--workers 1` is required because session registry, directory locks, rate limiters, and concurrency guards are process-local.
 - **Unverified maximum load:** Idle EC2 resource usage has been measured, but high-concurrency stress capacity has not been tested.
 - **Real-time expiry & live cert renewal unverified:** Automatic cleanup is verified with fake-clock unit tests (not a live 3600s EC2 wait), and Let's Encrypt renewal is verified via `certbot renew --dry-run` (not yet via a scheduled production renewal).
-- **External LLM dependency:** Generation depends on Google Gemini availability, latency, and quota caps.
+- **External LLM dependency & free-tier quota:** Generation uses Google Gemini's free tier (`gemini-3.5-flash-lite`; observed `15 RPM`, `250,000 TPM`, `500 RPD`, subject to provider change). Application endpoint limits do not guarantee provider-level quota compliance, and shared quota can be exhausted by anonymous traffic.
 - **Dynamic EC2 public IP:** No Elastic IP is allocated; an EC2 stop/start (not a reboot) may assign a new public IPv4 requiring a DuckDNS `A` record update.
-- **Pending AWS billing alerts:** AWS Budgets/billing protection remains deferred and should be configured before extended public hosting.
+- **AWS budget alerts are notification-only:** A `$25/month` recurring gross cost budget (excluding credits) is configured with actual (`50%`, `80%`, `100%`) and forecast (`100%`) alerts, which notify only and are not hard spending caps.
+- **Advisory privacy notices:** UI notices warn users not to submit confidential, sensitive, personal, or proprietary content, but cannot technically prevent such uploads.
 - **Manual upload-limit sync:** `STREAMLIT_SERVER_MAX_UPLOAD_SIZE` (MiB) and `MAX_UPLOAD_SIZE_BYTES` (bytes) must be kept synchronized when changed.
 - **No OCR:** Scanned/image-only PDFs are flagged `requires_ocr: true` without text extraction.
 

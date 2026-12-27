@@ -1,8 +1,8 @@
 # Deployment Guide
 
-This document describes the production AWS EC2 deployment of **Intelligent Questionnaire RAG** at commit `f7a2b7e5f13f2c8eacdb65e34a60df5d4b6759c5`.
+This document describes the production AWS EC2 deployment of **Intelligent Questionnaire RAG** at runtime commit `8d29171f435baa65821602b9bf65b3b970b75a40`.
 
-- **Live Demo URL:** https://intelligent-questionnaire.duckdns.org *(restricted via HTTP Basic Auth)*
+- **Live Demo URL:** https://intelligent-questionnaire.duckdns.org *(open-access public demonstration — no Basic Auth required on public HTTPS)*
 - **Repository Path on EC2:** `/home/ubuntu/intelligent-questionnaire-rag`
 - **Compose Project Name:** `intelligent-questionnaire-rag`
 
@@ -20,7 +20,7 @@ This document describes the production AWS EC2 deployment of **Intelligent Quest
 | Reverse Proxy | Nginx `1.24.0` (official Ubuntu repository) |
 | DNS | DuckDNS (`intelligent-questionnaire.duckdns.org` → EC2 public IPv4) |
 | TLS Certificates | Let's Encrypt via Certbot `2.9.0` (`certbot.timer` + deploy hook) |
-| Demo Auth Utility | `apache2-utils` (`htpasswd`, bcrypt; Apache server **not** installed) |
+| Auth Utility (optional / rollback) | `apache2-utils` (`htpasswd`, bcrypt; Apache server **not** installed; retained for loopback proxy and rollback) |
 
 > **Dynamic Public IP Note:** No Elastic IP is allocated. If the EC2 instance is stopped and started, AWS may assign a new public IPv4 address. Update the DuckDNS `A` record to the new IPv4 address before accessing HTTPS or renewing certificates, and update your AWS security group SSH rule if your administrator IP changes.
 
@@ -62,7 +62,7 @@ Key production settings:
 
 ---
 
-## 4. Nginx Reverse Proxy & Basic Auth
+## 4. Nginx Reverse Proxy & Access Control
 
 Nginx proxies **only** the Streamlit frontend (`http://127.0.0.1:8501`). FastAPI (`127.0.0.1:8000`) is never exposed through Nginx.
 
@@ -74,12 +74,12 @@ Nginx proxies **only** the Streamlit frontend (`http://127.0.0.1:8501`). FastAPI
     - Application / WebSocket / media / uploads / health: `10r/s` (`burst=30`), `20` concurrent connections per IP
     - Static assets (`location /static/`): `100r/s` (`burst=200 nodelay`), `64` concurrent connections per IP (prevents HTTP `429` bursts during cold-cache browser loads)
 - `/etc/nginx/sites-available/questionnaire-rag-https`:
-  - **Public HTTP (`:80`)**: Serves `/.well-known/acme-challenge/` unauthenticated for Certbot; returns `301` redirect to `https://intelligent-questionnaire.duckdns.org$request_uri` for all other paths. Never requests Basic Auth or proxies app traffic over HTTP.
-  - **Public HTTPS (`:443`)**: TLS 1.2 & TLS 1.3 only, HSTS `max-age=300` (without `includeSubDomains`/`preload`), `client_max_body_size 50m`, `proxy_read_timeout 600s`, HTTP/1.1 WebSocket headers (`Upgrade`/`Connection`), `error_log ... crit`.
-  - **Basic Auth**: Enforced on all app, static, media, upload, health, and WebSocket routes using `/etc/nginx/.htpasswd` (bcrypt, `640 root:www-data`, account `questionnaire-demo`).
-  - **Header sanitization**: Clears upstream `Authorization ""` so Basic Auth credentials never reach Streamlit; overwrites `X-Forwarded-For` with `$remote_addr`.
+  - **Public HTTP (`:80`)**: Serves `/.well-known/acme-challenge/` unauthenticated for Certbot; returns `301` redirect to `https://intelligent-questionnaire.duckdns.org$request_uri` for all other paths. Never proxies app traffic over HTTP.
+  - **Public HTTPS (`:443`)**: TLS 1.2 & TLS 1.3 only, HSTS `max-age=300` (without `includeSubDomains`/`preload`), `client_max_body_size 50m`, `proxy_read_timeout 600s` (inactivity timeout between reads, not an absolute WebSocket lifetime), HTTP/1.1 WebSocket headers (`Upgrade`/`Connection`), `error_log ... crit`.
+  - **Open-access setting (`auth_basic off;`)**: Public HTTPS serves the demonstration without Basic Auth. `/etc/nginx/.htpasswd` (`640 root:www-data`, bcrypt) is retained for emergency rollback or optional restricted-access mode (`auth_basic` + `auth_basic_user_file /etc/nginx/.htpasswd`).
+  - **Header sanitization**: Clears upstream `Authorization ""` so client authorization headers never reach Streamlit; overwrites `X-Forwarded-For` with `$remote_addr`.
   - **Explicit blocks**: `/api/` and hidden files (`location ~ /\.`) return `404` (note: `location /static/` intentionally omits `^~` so the dotfile regex continues to take precedence).
-- **Private localhost listener (`127.0.0.1:80`)**: Preserved for local verification.
+- **Private localhost listener (`127.0.0.1:80`)**: Retains HTTP Basic Auth for local verification.
 
 ---
 
@@ -98,7 +98,7 @@ Nginx proxies **only** the Streamlit frontend (`http://127.0.0.1:8501`). FastAPI
 ### AWS Security Group
 - TCP `22` (SSH): Restricted strictly to the administrator's current public IPv4 (`<admin-ipv4>/32`).
 - TCP `80` (HTTP): `0.0.0.0/0` (ACME HTTP-01 + redirect to HTTPS only).
-- TCP `443` (HTTPS): `0.0.0.0/0` (Basic Auth protected).
+- TCP `443` (HTTPS): `0.0.0.0/0` (open-access public demo; backend API/session auth remains enforced internally).
 - TCP `8000` and `8501`: **No inbound rules** (closed externally).
 
 ### UFW Firewall
@@ -195,7 +195,7 @@ curl.exe -s -o NUL -w "HTTPS /api/v1/sessions/current -> %{http_code}`n" https:/
 curl.exe -s -o NUL -w "HTTPS /.env -> %{http_code}`n" https://intelligent-questionnaire.duckdns.org/.env
 curl.exe -s -o NUL -w "HTTP / -> %{http_code} %{redirect_url}`n" http://intelligent-questionnaire.duckdns.org/
 ```
-Expected: `401` on `/`, `404` on `/api/v1/sessions/current` and `/.env`, and `301` redirect to `https://intelligent-questionnaire.duckdns.org/`.
+Expected: `200` on `/` (open-access public demo), `404` on `/api/v1/sessions/current` and `/.env`, and `301` redirect to `https://intelligent-questionnaire.duckdns.org/`.
 
 ---
 
@@ -204,18 +204,18 @@ Expected: `401` on `/`, `404` on `/api/v1/sessions/current` and `/.env`, and `30
 Always pass `--project-directory`, `--project-name`, and `--env-file` explicitly when referencing a backed-up `compose.yaml` stored outside the repository directory; otherwise Docker Compose resolves `.env` and relative bind mounts against the backup folder.
 
 ### Roll Back Frontend Only (Backend Untouched)
-For Phase C.3 rollback artifacts stored at `/home/ubuntu/rollback-pre-c3/`:
+Substitute the backup tag and compose file path from the relevant deployment:
 
 ```bash
 docker tag \
-  intelligent-questionnaire-rag-frontend:rollback-pre-c3 \
+  intelligent-questionnaire-rag-frontend:<rollback-tag> \
   intelligent-questionnaire-rag-frontend:local
 
 docker compose \
   --project-directory /home/ubuntu/intelligent-questionnaire-rag \
   --project-name intelligent-questionnaire-rag \
   --env-file /home/ubuntu/intelligent-questionnaire-rag/.env \
-  -f /home/ubuntu/rollback-pre-c3/compose.yaml.pre-c3 \
+  -f /home/ubuntu/<rollback-dir>/compose.yaml.bak \
   up -d --no-deps --no-build frontend
 ```
 

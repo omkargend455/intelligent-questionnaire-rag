@@ -1,6 +1,6 @@
 # Architecture
 
-This document describes the runtime architecture, processing pipelines, isolation model, concurrency controls, and design trade-offs of **Intelligent Questionnaire RAG** (version `0.7.0`, deployed commit `f7a2b7e5f13f2c8eacdb65e34a60df5d4b6759c5`).
+This document describes the runtime architecture, processing pipelines, isolation model, concurrency controls, and design trade-offs of **Intelligent Questionnaire RAG** (version `0.7.0`, runtime commit `8d29171f435baa65821602b9bf65b3b970b75a40`).
 
 ---
 
@@ -10,18 +10,21 @@ The application is composed of two decoupled containerized services behind an Ng
 
 - **Frontend (`frontend/`)**: Multipage Streamlit application communicating strictly with FastAPI over HTTPX (`BACKEND_URL=http://backend:8000` on the internal Docker bridge network `rag_internal`). It never imports `faiss`, `langgraph`, `google.genai`, or `app`, and never receives `GEMINI_API_KEY`.
 - **Backend (`app/`)**: FastAPI service running a single Uvicorn worker (`--workers 1 --no-access-log`) that handles PDF/XLSX validation, in-memory parsing, chunking, local CPU embeddings, FAISS vector storage, LangGraph Agentic RAG orchestration, Gemini generation, and temporary session lifecycle management.
-- **Reverse Proxy (Host Nginx)**: Terminates TLS 1.2/1.3, enforces HTTP Basic Authentication for the restricted demo, applies per-IP rate and connection limits, strips client `Authorization` headers before proxying to Streamlit, blocks `/api/` and dotfiles, and keeps ports `8000` and `8501` inaccessible from the public internet.
+- **Reverse Proxy (Host Nginx)**: Terminates TLS 1.2/1.3, serves the open-access public demo with `auth_basic off` on public HTTPS (while retaining Basic Auth on the private `127.0.0.1:80` loopback listener and keeping `/etc/nginx/.htpasswd` for rollback), applies per-IP rate and connection limits, strips client `Authorization` headers before proxying to Streamlit, blocks `/api/` and dotfiles, and keeps ports `8000` and `8501` inaccessible from the public internet.
+- **Security Boundary Clarification**: Removing HTTP Basic Auth at the public HTTPS edge did **not** remove backend authentication. Every `/api/v1/*` call still requires constant-time `X-API-Key` verification and (except `POST /api/v1/sessions`) valid `X-Session-ID` + `X-Session-Token` credentials backed by session-isolated FAISS storage.
 
 ```mermaid
 flowchart LR
-    User["Browser User (HTTPS / WSS)"] --> Nginx["Host Nginx (TLS 1.2/1.3, Basic Auth, Rate Limits)"]
+    User["Public Visitor (HTTPS / WSS)"] --> Nginx["Host Nginx (TLS 1.2/1.3, auth_basic off, Rate Limits)"]
+    Local["Local Loopback (127.0.0.1:80)"] --> LoopbackAuth["Nginx Loopback (Basic Auth retained)"]
+    LoopbackAuth -->|"127.0.0.1:8501"| FE
     Nginx -->|"HTTP/1.1 + WS (127.0.0.1:8501)"| FE["Streamlit Frontend (non-root uid 10001)"]
     FE -->|"HTTPX + X-API-Key + X-Session-* (rag_internal)"| BE["FastAPI Backend (--workers 1, uid 10001)"]
     BE -->|"PyMuPDF / OpenPyXL (in-memory)"| Parse["Parsers & Validation"]
     BE -->|"CPU Inference (HF cache volume)"| Emb["all-MiniLM-L6-v2 Embeddings"]
     BE -->|"Per-session dirs (ephemeral)"| Sess["session_store/sess_* (FAISS)"]
     BE -.->|"Shared mode only"| Shared["vector_store/ (FAISS)"]
-    BE -->|"Structured JSON (google-genai)"| Gemini["Google Gemini API"]
+    BE -->|"Structured JSON (google-genai)"| Gemini["Google Gemini API (Free Tier)"]
 ```
 
 ### Frontend Page Structure (`frontend/app.py`)
@@ -225,5 +228,5 @@ Permit ownership transfers into the worker thread inside `run_with_concurrency_g
 | Ephemeral per-session FAISS directories | Strong isolation with zero database overhead and automatic cleanup | Backend restarts invalidate all active temporary sessions |
 | Server-side `st.session_state` only | Eliminates browser cookie/token persistence and cross-user leakage risks | Browser refresh or new tab starts a separate empty workspace |
 | Local CPU embeddings (`all-MiniLM-L6-v2`) | Zero per-embedding API cost and full locality of document vectors | ~550 MiB idle backend RAM; cold-start model load on fresh cache |
-| Nginx Basic Auth + static asset rate split | Protects shared Gemini quota for a restricted demo without external IAM | No per-user accounts, SSO, or audit attribution |
+| Open-access HTTPS edge + backend auth | Allows frictionless public demo access while preserving backend `X-API-Key` and session isolation | Shared Gemini free-tier quota and `MAX_ACTIVE_SESSIONS=10` cap remain exposed to anonymous traffic |
 | Lazy `/health/ready` limits loading | Keeps upload/question pages accurate on direct navigation without polling | Requires keeping `STREAMLIT_SERVER_MAX_UPLOAD_SIZE` manually synced with `MAX_UPLOAD_SIZE_BYTES` |

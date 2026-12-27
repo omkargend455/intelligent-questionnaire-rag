@@ -102,13 +102,13 @@ Docker rotates container JSON logs at `10m` × `3` files per container. Nginx lo
 
 ---
 
-## 5. Managing Restricted Demo Credentials
+## 5. Managing Optional Basic Auth Credentials (Loopback / Rollback)
 
-Credentials for HTTP Basic Auth live outside the repository at `/etc/nginx/.htpasswd` (owner `root:www-data`, mode `640`, bcrypt hashed).
+Public HTTPS currently runs with `auth_basic off;`. Credentials for the private loopback listener (`127.0.0.1:80`) and optional restricted-access rollback live outside the repository at `/etc/nginx/.htpasswd` (owner `root:www-data`, mode `640`, bcrypt hashed).
 
 ```bash
 # Rotate password interactively (never pass password as a CLI argument)
-sudo htpasswd -B /etc/nginx/.htpasswd questionnaire-demo
+sudo htpasswd -B /etc/nginx/.htpasswd <demo-username>
 
 # Verify permissions without reading file contents
 stat -c '%a %U:%G %s %n' /etc/nginx/.htpasswd
@@ -150,7 +150,11 @@ ls -la /etc/letsencrypt/renewal-hooks/deploy/10-nginx-reload.sh
    ssh -v -i "$HOME\Downloads\questionnaire-rag-key.pem" ubuntu@<ec2-public-ip>
    ```
 
-### Gemini API Errors
+### Gemini Free-Tier Quotas & Provider Errors
+Observed free-tier provider limits for `gemini-3.5-flash-lite` during deployment (provider-controlled and subject to change):
+- **15 RPM**, **250,000 TPM**, **500 RPD**.
+- Application endpoint rate limits do **not** guarantee provider-level quota compliance: a single workbook population can issue up to **60** logical LLM calls (`6` per question), and application retries (`GEMINI_MAX_RETRIES=2` on `429`/`503`) can increase actual provider request counts.
+
 Symptoms: Answers or populated workbook rows report `provider_error:rate_limit`, `provider_error:auth_error`, `provider_error:timeout`, or `provider_error:api_error` (never silently treated as verified insufficient evidence).
 
 - Check backend logs for sanitized provider error categories (no secrets or prompts are logged):
@@ -161,7 +165,13 @@ Symptoms: Answers or populated workbook rows report `provider_error:rate_limit`,
   ```bash
   grep -q '^GEMINI_API_KEY=.\+' /home/ubuntu/intelligent-questionnaire-rag/.env && echo "SET" || echo "EMPTY"
   ```
-- Check Google AI Studio / Cloud Console quota limits and daily caps. Remember application-level retries are capped (`GEMINI_MAX_RETRIES=2`, `AGENT_MAX_LLM_CALLS_PER_QUESTION=6`, `MAX_LLM_CALLS_PER_WORKBOOK=60`).
+- Check Google AI Studio / Cloud Console quota limits and daily caps.
+
+### Open-Access Operational Limitations
+- **Workspace-slot exhaustion:** `MAX_ACTIVE_SESSIONS=10` with `3600s` idle timeout allows one anonymous client or script to occupy all slots temporarily.
+- **Shared process-local rate limits & concurrency:** Single-worker (`--workers 1`) buckets and concurrency permits (`2`) are shared across all users; distributed IPs bypass Nginx per-IP limits.
+- **Shared Gemini quota exhaustion:** Concurrent full workbooks can quickly saturate free-tier RPM/RPD caps.
+- **Advisory privacy notices:** UI warnings cannot technically prevent users from submitting sensitive documents.
 
 ### HTTP 429 (Rate Limited)
 Determine whether Nginx or FastAPI returned `429`:
@@ -196,37 +206,62 @@ Determine whether Nginx or FastAPI returned `429`:
 
 ## 9. Backup and Rollback
 
-- **Pre-C.3 rollback artifacts:** `/home/ubuntu/rollback-pre-c3/` (`chmod 700`), tag `intelligent-questionnaire-rag-frontend:rollback-pre-c3`.
+- **Backup path convention:** Timestamped root-owned Nginx backups live under `/root/nginx-backup-<timestamp>/` (`chmod 700`, files `600`); frontend image rollback metadata lives under `/home/ubuntu/rollback-<label>/`.
 - **Shared `vector_store/` (unused in session mode):** Back up `index.faiss` and `metadata.json` together while `backend` is stopped before any shared-mode changes.
-- **Explicit rollback command:** Always pass `--project-directory`, `--project-name`, and `--env-file` (see [DEPLOYMENT.md](DEPLOYMENT.md#8-rollback-procedures)).
+- **Explicit Compose rollback command:** Always pass `--project-directory`, `--project-name`, and `--env-file` (see [DEPLOYMENT.md](DEPLOYMENT.md#8-rollback-procedures)).
+
+### Emergency Basic Auth Restoration (Public HTTPS)
+```bash
+sudo install -o root -g root -m 644 \
+  /root/nginx-backup-<timestamp>/questionnaire-rag-https \
+  /etc/nginx/sites-available/questionnaire-rag-https
+
+sudo nginx -t && sudo systemctl reload nginx
+# Note: proxy_read_timeout (600s) is an inactivity timeout, not an absolute
+# WebSocket connection lifetime. Existing active WebSockets can survive a graceful
+# reload beyond 600s. To drop them immediately, restart Nginx instead:
+# sudo nginx -t && sudo systemctl restart nginx
+```
+Verify externally that anonymous `HTTPS /` returns `401`:
+```powershell
+curl.exe -s -o NUL -w "%{http_code}`n" https://intelligent-questionnaire.duckdns.org/
+```
 
 ---
 
-## 10. AWS Cost Management & Pending Billing Protection
+## 10. AWS Cost Management
 
-- **Current cost drivers:** `m7i-flex.large` EC2 runtime, 30 GB `gp3` EBS volume, public IPv4 address, outbound data transfer, and external Google Gemini API usage.
-- **Pending item:** **AWS billing alerts / Budgets have been explicitly deferred by the project owner and remain incomplete.**
-- **Recommended setup:**
-  1. In **AWS Billing and Cost Management → Budgets**, create a monthly cost budget matching your expected threshold with email notifications at `50%`, `80%`, and `100%` (actual and forecasted), plus a credit-monitoring alert if using AWS credits.
-  2. In **Google AI Studio / Cloud Console**, configure hard daily quota caps on the Gemini API key (billing alerts alone do not stop spending).
-  3. Stop the EC2 instance when idle for extended periods (note DuckDNS IP update requirement on restart).
+- **Configured budget:** Recurring monthly **gross** cost budget of **$25** (excluding credits), with actual-spend alerts at **50%**, **80%**, and **100%**, and a forecasted-spend alert at **100%**.
+- **Important:** AWS budget alerts are **notification-only**, not hard spending caps. Monitor credit usage and billing regularly.
+- **Cost drivers:** `m7i-flex.large` EC2 runtime, 30 GB `gp3` EBS volume, public IPv4 address, outbound data transfer, and external Google Gemini API usage (currently free tier).
+- Stop the EC2 instance when idle for extended periods (remember to update the DuckDNS `A` record if the public IPv4 changes after stop/start).
 
 ---
 
 ## 11. Emergency Public-Access Shutdown
 
-To immediately remove public access while preserving SSH administration and host data:
+Because UFW evaluates rules **top-down (first match wins)**, appending `sudo ufw deny 443/tcp` sits below an existing `ALLOW 443/tcp` rule and has no effect. Remove the existing allow rule(s) instead while preserving SSH (`22/tcp`):
 
 ```bash
-# 1. Close public HTTPS immediately at host firewall (preserves SSH)
-sudo ufw deny 443/tcp
-sudo ufw status
+# 1. Inspect numbered rules and delete existing IPv4 + IPv6 HTTPS allow rules
+sudo ufw status numbered
+sudo ufw delete allow 443/tcp
+sudo ufw status verbose   # Confirm no ALLOW 443/tcp remains (delete IPv6 rule by number if present)
 
-# 2. Optional: also stop Nginx
-sudo systemctl stop nginx
+# Alternative 1: Stop Nginx immediately (also terminates all active WebSockets)
+# sudo systemctl stop nginx
 
-# 3. Optional: stop application containers (backend stop invalidates temporary sessions)
-cd /home/ubuntu/intelligent-questionnaire-rag && docker compose stop
+# Alternative 2: Stop application containers (backend stop invalidates temporary sessions)
+# cd /home/ubuntu/intelligent-questionnaire-rag && docker compose stop
 ```
 
-In the AWS Console, you can additionally remove the inbound TCP `80` and `443` rules from the EC2 security group while keeping TCP `22` restricted to `<admin-ipv4>/32`.
+Verify externally from **Local Windows PowerShell** that TCP `443` is unreachable (`False`):
+```powershell
+$c = New-Object System.Net.Sockets.TcpClient
+$iar = $c.BeginConnect("<ec2-public-ip>", 443, $null, $null)
+$ok = $iar.AsyncWaitHandle.WaitOne(3000, $false) -and $c.Connected
+$c.Close()
+Write-Output "EXTERNAL_TCP_443_REACHABLE=$ok"
+```
+
+In the AWS Console, you can also remove inbound TCP `80` and `443` rules from the EC2 security group while keeping TCP `22` restricted to `<admin-ipv4>/32`.
