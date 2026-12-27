@@ -10,7 +10,7 @@ A document intelligence web application that automates security and compliance q
 ![Google Gemini](https://img.shields.io/badge/Google%20Gemini-3.5--flash--lite-4285F4?logo=google&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
 ![AWS EC2](https://img.shields.io/badge/AWS-EC2-FF9900?logo=amazonec2&logoColor=white)
-![Tests](https://img.shields.io/badge/Tests-247%20passed-2EA44F)
+![Tests](https://img.shields.io/badge/Tests-248%20passed-2EA44F)
 
 **Live Demo:** [https://intelligent-questionnaire.duckdns.org](https://intelligent-questionnaire.duckdns.org) *(open-access public demonstration — no username or password required; **not** an enterprise production service)*
 
@@ -43,6 +43,7 @@ This system replaces manual lookup with a grounded, auditable pipeline:
 - **Format-Preserving Excel Export:** Supports zero-quota question previewing (with ZIP-bomb bounds), an explicit quota-confirmation step, and format-preserving `.xlsx` exports containing `Answer`, `Answer Status`, `Evidence Sufficiency`, `Source Citations`, and `Evidence Notes`.
 - **Deterministic LLM Cost & Retry Control:** Disables `google-genai` SDK transport retries (`attempts=1`) so application-level exponential backoff (`429`/`503` only) and hard caps (`6` LLM calls/question, `60` calls/workbook) remain authoritative.
 - **Isolated Temporary Workspaces:** SHA-256-hashed session tokens verified in constant time, dedicated per-session FAISS directories, per-session operation leases (`HTTP 409`), storage/disk reservations (`HTTP 413`/`507`), and automatic expiry cleanup.
+- **Native System, Light & Dark Themes:** Dual-mode Streamlit theme configuration (`System`, `Light`, and `Dark`) accessible via the top-right three-dot menu (`⋮`). `System` mode follows the device appearance preference by default, and native theme switching preserves active workspace state without resetting `st.session_state` or calling the backend.
 - **Privacy-Safe Logging Safeguards:** Implemented safeguards verified through testing disable Uvicorn access logs, suppress PyMuPDF stderr diagnostics, log matched route templates with server-generated `log_id` values, and exclude filenames, sheet names, query strings, prompts, answers, API keys, and tokens from tested operational log paths.
 - **Hardened Single-Host Deployment:** Non-root containers (`uid 10001`), localhost-only ports, Nginx TLS 1.2/1.3 reverse proxy, split static/application rate limiting, retained backend API/session authentication, UFW firewall, and key-only SSH.
 
@@ -215,9 +216,9 @@ Full setup, update, and rollback instructions: [docs/DEPLOYMENT.md](docs/DEPLOYM
 
 | Verification Type | Result | Scope |
 |---|---|---|
-| **Automated tests (`pytest`)** | **247 / 247 passed** | Unit, API, RAG, citation, logging privacy, session isolation, privacy notices, and Streamlit `AppTest` flows (mocked external services; 1 pre-existing LangChain `JsonPlusSerializer` deprecation warning) |
+| **Automated tests (`pytest`)** | **248 / 248 passed** | Unit, API, RAG, citation, logging privacy, session isolation, privacy notices, dual-mode theme config, and Streamlit `AppTest` flows (mocked external services; 1 pre-existing LangChain `JsonPlusSerializer` deprecation warning) |
 | **Static analysis (`ruff`)** | **Passed** | Clean across `app`, `tests`, `frontend`, and `scripts` |
-| **Manual browser checks** | **42 cumulative checks passed** | `25` Phase C checks + `6` Phase E.1.2 privacy checks + `11` Phase E.3 anonymous-access checks *(not necessarily 42 unique test scenarios)* |
+| **Manual browser checks** | **59 cumulative checks passed** | `25` Phase C checks + `6` Phase E.1.2 privacy checks + `11` Phase E.3 anonymous-access checks + `17` Phase F.5 live theme & session-mode checks *(cumulative checklist checks, not necessarily 59 unique scenarios)* |
 
 Run locally:
 
@@ -247,6 +248,7 @@ This project is built as an **open-access public portfolio and academic demonstr
 - **Advisory privacy notices:** UI notices warn users not to submit confidential, sensitive, personal, or proprietary content, but cannot technically prevent such uploads.
 - **Manual upload-limit sync:** `STREAMLIT_SERVER_MAX_UPLOAD_SIZE` (MiB) and `MAX_UPLOAD_SIZE_BYTES` (bytes) must be kept synchronized when changed.
 - **No OCR:** Scanned/image-only PDFs are flagged `requires_ocr: true` without text extraction.
+- **Native theme caveats:** Theme preferences persist via browser-local storage scoped by URL pathname (same-route reload persists; direct navigation/reload on another route may revert to `System`), and Plotly bar/legend colors update on the next rerun while chart backgrounds and axis text update immediately. Full WCAG conformance has not been established.
 
 ---
 

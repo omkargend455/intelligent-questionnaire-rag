@@ -204,7 +204,18 @@ Determine whether Nginx or FastAPI returned `429`:
 
 ---
 
-## 9. Backup and Rollback
+## 9. Native Appearance Modes & Known UI Limitations
+
+The Streamlit frontend provides native **System**, **Light**, and **Dark** appearance modes via the top-right three-dot menu (`⋮`), alongside the **About** entry (preserving `toolbarMode = "minimal"`). No custom CSS, JavaScript, theme-synchronization callbacks, or forced reruns were introduced.
+
+- **Default & persistence:** `System` is selected by default and follows the device `prefers-color-scheme` preference. Preferences are stored in browser `localStorage` under a pathname-scoped key (`stActiveTheme-<pathname>-v2`). Same-route reload persistence passed verification; direct navigation or reload on a different route may revert the selected radio option to `System`.
+- **Workspace preservation:** Native theme switching happens purely client-side and preserves active workspace state, uploaded document metadata, questionnaire previews, generated answers, and download controls without making backend requests. By contrast, a full browser refresh retains the existing temporary-workspace reset behavior (new WebSocket session).
+- **Evaluation Dashboard & Plotly caveat:** The **Evaluation Dashboard** remains hidden and guarded when `SESSION_MODE_ENABLED=true`. In shared local mode, Plotly chart backgrounds and axis text update immediately on live theme switches, whereas categorical bar and legend colors may keep the palette resolved at initial render until the next rerun.
+- **Accessibility & layout notes:** Core text, surface, button, and chart contrast ratios were checked, but full WCAG conformance has **not** been established. Minor existing layout truncation remains documented at `1280×800` (e.g., long download button labels, uploaded filename chips, narrow table column headers, Dashboard `"Evaluation"` button label, and sidebar scrolling when a workspace is active).
+
+---
+
+## 10. Backup and Rollback
 
 - **Backup path convention:** Timestamped root-owned Nginx backups live under `/root/nginx-backup-<timestamp>/` (`chmod 700`, files `600`); frontend image rollback metadata lives under `/home/ubuntu/rollback-<label>/`.
 - **Shared `vector_store/` (unused in session mode):** Back up `index.faiss` and `metadata.json` together while `backend` is stopped before any shared-mode changes.
@@ -229,7 +240,7 @@ curl.exe -s -o NUL -w "%{http_code}`n" https://intelligent-questionnaire.duckdns
 
 ---
 
-## 10. AWS Cost Management
+## 11. AWS Cost Management
 
 - **Configured budget:** Recurring monthly **gross** cost budget of **$25** (excluding credits), with actual-spend alerts at **50%**, **80%**, and **100%**, and a forecasted-spend alert at **100%**.
 - **Important:** AWS budget alerts are **notification-only**, not hard spending caps. Monitor credit usage and billing regularly.
@@ -238,7 +249,7 @@ curl.exe -s -o NUL -w "%{http_code}`n" https://intelligent-questionnaire.duckdns
 
 ---
 
-## 11. Emergency Public-Access Shutdown
+## 12. Emergency Public-Access Shutdown
 
 Because UFW evaluates rules **top-down (first match wins)**, appending `sudo ufw deny 443/tcp` sits below an existing `ALLOW 443/tcp` rule and has no effect. Remove the existing allow rule(s) instead while preserving SSH (`22/tcp`):
 

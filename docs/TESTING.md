@@ -1,6 +1,6 @@
 # Testing & Verification Summary
 
-This document summarizes all executed verification categories for **Intelligent Questionnaire RAG** (runtime commit `8d29171f435baa65821602b9bf65b3b970b75a40`, open-access public HTTPS deployment), clearly separating automated tests, simulated tests, live infrastructure checks, and manual browser verification.
+This document summarizes all executed verification categories for **Intelligent Questionnaire RAG** (**frontend** runtime commit `5f09a46e78c7fbe1e28bcd8f5d43af935e37ffe2`, **backend** runtime commit `8d29171f435baa65821602b9bf65b3b970b75a40`, open-access public HTTPS deployment), clearly separating automated tests, simulated/local mocked checks, live infrastructure checks, and manual production browser verification.
 
 ---
 
@@ -9,15 +9,19 @@ This document summarizes all executed verification categories for **Intelligent 
 Executed locally with mocked external services (zero live Gemini API calls):
 
 ```powershell
-.\venv\Scripts\ruff.exe check app tests frontend scripts
-.\venv\Scripts\pytest.exe -q tests
+python -m ruff check .
+python -m pytest -q
+git diff --check
 ```
 
 | Check | Result | Notes |
 |---|---|---|
-| Ruff static analysis | **PASS** | `All checks passed!` across `app`, `tests`, `frontend`, `scripts` |
-| Pytest suite | **PASS** | `247 passed, 1 warning in 66.34s` |
-| Pre-existing warning | `LangChainPendingDeprecationWarning` | From `langgraph/checkpoint/serde/jsonplus.py` (`JsonPlusSerializer` default `allowed_objects`); non-blocking, not modified in this project |
+| Ruff static analysis | **PASS** | `All checks passed!` across the repository |
+| Pytest suite | **PASS** | `248 passed, 1 warning in 31.85s` |
+| Diff hygiene (`git diff --check`) | **PASS** | Clean (exit `0`) |
+| Dual-mode theme config parity | **PASS** | `.streamlit/config.toml` and `frontend/.streamlit/config.toml` byte-for-byte identical |
+| Theme config key validation | **PASS** | `49/49` Streamlit configuration keys supported with zero warnings on both `1.68.0` (local) and `1.69.0` (production); both `chartCategoricalColors` palettes contain 10 entries |
+| Pre-existing warning | `LangChainPendingDeprecationWarning` | From `langgraph/cache/base/__init__.py` (`JsonPlusSerializer` default `allowed_objects`); non-blocking, not modified in this project |
 
 ### Test Coverage by Module (`tests/`)
 - **Ingestion & Parsing:** `test_documents.py`, `test_questionnaires.py`, `test_chunker.py`, `test_embeddings.py`, `test_retrieval.py`
@@ -36,7 +40,8 @@ The following behaviors were verified using controlled mocks, fake clocks, or di
 - **Gemini retry & budget accounting (`test_answers.py`, `test_agentic_rag.py`, `test_phase13_7_hardening.py`):** Verified `429`/`503` backoff, SDK retry disablement (`attempts=1`), and hard per-question / per-workbook call caps via mocked provider responses.
 - **Malformed PDF/XLSX & unexpected exception privacy (`test_parser_log_privacy.py`, `test_operational_logging.py`):** Verified synthetic sensitive filenames, sheet names, question IDs, client `X-Request-ID` values, and exception messages do not appear in operational logs or `uvicorn.error`.
 - **Two-user UI isolation (`test_frontend_sessions.py`):** Simulated two independent `AppTest` sessions confirming distinct `session_id` / `session_token` headers and isolated document histories.
-- **Docker Compose validation (local):** Verified with a temporary empty env file and dummy `API_KEY` (`MAX_UPLOAD_SIZE_BYTES: "15728640"`, `STREAMLIT_SERVER_MAX_UPLOAD_SIZE: "15"`).
+- **Local browser theme verification (Streamlit `1.68.0`, mocked backend, zero Gemini calls):** Verified both shared mode (including Evaluation Dashboard Plotly JSON/CSV charts using canonical 10-entry palettes) and isolated session mode (`SESSION_MODE_ENABLED=true`) with mocked PDF upload/indexing, mocked questionnaire preview/population, mocked answer generation with citations, and workspace clearing. Switching `Dark → Light → Dark → System` preserved active workspace state, counts, expiry timestamp, previews, generated answers, and download controls. Mock backend request counters confirmed zero duplicate workspace creations (`POST /api/v1/sessions = 1`), uploads (`1`), population requests (`1`), or answer generations (`1`) during theme switching. *(Excluded from the cumulative production manual checklist count below.)*
+- **Docker Compose validation (local & EC2):** Verified with `docker compose config --quiet`.
 
 ---
 
@@ -61,14 +66,15 @@ Executed directly against the deployed EC2 instance and public HTTPS domain:
 
 ---
 
-## 4. Manual Browser Verification Summary
+## 4. Manual Browser Verification Summary (Production)
 
 | Phase | Checks Passed | Scope |
 |---|---|---|
 | Phase C (restricted Basic Auth) | **25 / 25** | UI assets, `MiB` limits, uploaders, PDF indexing, Agentic RAG, citations, `.xlsx` export, refresh/new-tab, isolation, cleanup |
 | Phase E.1.2 (privacy disclosures) | **6 / 6** | Updated public-demo privacy notice & terms link on Dashboard, Document Management, Ask AI, Questionnaire Prepopulation, and sidebar |
 | Phase E.3 (anonymous open access) | **11 / 11** | No Basic Auth prompt, cold-cache loading, zero unexpected `/static/` `429` errors, privacy notices, PDF upload & indexing, grounded answers & citations, insufficient-evidence handling, Excel preview & population, Excel download, anonymous workspace isolation, and workspace cleanup |
-| **Cumulative manual checklist total** | **42 / 42** | *Cumulative across phases — not necessarily 42 unique test scenarios* |
+| Phase F.5 (native theming, Streamlit `1.69.0`, confirmed by project owner) | **17 / 17** | `System`, `Light`, and `Dark` selector available; light and dark switching; `System` follows device preference; same-page theme persistence; readability across Dashboard, Document Management, Questionnaire Prepopulation, Ask AI, and Settings; synthetic PDF upload and indexing; workspace preservation during theme switching; Excel preview preservation; workspace cleanup; privacy and workspace notices; Evaluation Dashboard remains hidden; no new unexpected static asset `429` or JavaScript loading errors. *(Live Gemini answer generation and full Excel population were not repeated during Phase F.5.)* |
+| **Cumulative manual checklist total** | **59 / 59** | *Cumulative checklist checks across production phases — not necessarily 59 unique test scenarios; local mocked browser checks in Section 2 are excluded* |
 
 ### Observed Minor Streamlit Console Behavior (Phase E.3)
 - Direct multipage loading produced initial nested health and host-config requests returning `404`, followed by subsequent health and host-config requests returning `200` and a WebSocket handshake returning `101`.
@@ -103,3 +109,4 @@ The following items have **not** been verified and must not be claimed as passed
 - **Configured vs actual scheduled certificate renewal:** `certbot renew --dry-run` succeeded, but the first real scheduled production renewal has not yet occurred.
 - **Native ARM64 Docker builds:** Builds and runtime have been verified on `linux/amd64` (EC2 `m7i-flex.large` and local Docker); ARM64 verification remains unexecuted.
 - **Live Gemini evaluation benchmark:** Automated tests mock Gemini; live benchmark execution requires explicit opt-in (`--mode live_gemini --live-confirm`).
+- **Accessibility & theme caveats:** Full WCAG conformance has not been established. Same-route theme preference persistence was verified, while direct navigation/reload on another route may revert to `System` due to Streamlit's pathname-scoped `localStorage` key. On live theme toggles without a rerun, Plotly chart backgrounds and axis text update immediately while categorical bar/legend colors may update on the next rerun.

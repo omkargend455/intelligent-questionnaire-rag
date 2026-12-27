@@ -1,6 +1,6 @@
 # Architecture
 
-This document describes the runtime architecture, processing pipelines, isolation model, concurrency controls, and design trade-offs of **Intelligent Questionnaire RAG** (version `0.7.0`, runtime commit `8d29171f435baa65821602b9bf65b3b970b75a40`).
+This document describes the runtime architecture, processing pipelines, isolation model, concurrency controls, and design trade-offs of **Intelligent Questionnaire RAG** (version `0.7.0`; **frontend** runtime commit `5f09a46e78c7fbe1e28bcd8f5d43af935e37ffe2`, **backend** runtime commit `8d29171f435baa65821602b9bf65b3b970b75a40` — backend image was not rebuilt during the Phase F.4 frontend-only theme deployment).
 
 ---
 
@@ -38,6 +38,17 @@ flowchart LR
 | Ask AI | `frontend/app_pages/ask_ai.py` | Single-question Agentic RAG query with optional document ID filter, citations, and workflow telemetry |
 | Evaluation Dashboard | `frontend/app_pages/evaluation.py` | Local benchmark report viewer (hidden and guarded when `SESSION_MODE_ENABLED=true`) |
 | Settings | `frontend/app_pages/settings.py` | Non-sensitive connectivity and runtime configuration summary (hides backend URL and local report path in session mode) |
+
+### Native Streamlit Theme Architecture
+Both `.streamlit/config.toml` (local runs) and `frontend/.streamlit/config.toml` (copied to `/app/.streamlit/config.toml` in `frontend/Dockerfile`) are maintained byte-for-byte identically to deliver native dual-mode theming with **zero custom CSS or JavaScript**:
+
+- **Shared `[theme]` layer:** `font = "sans serif"`, `showWidgetBorder = true`, `showSidebarBorder = true` (no `base` key, enabling Streamlit's `Custom Theme Auto` default following OS preference).
+- **Separate `[theme.light]` and `[theme.dark]` palettes:** Explicit `primaryColor`, `backgroundColor`, `secondaryBackgroundColor`, `textColor`, `linkColor`, `borderColor`, `codeBackgroundColor`, and `codeTextColor`.
+- **Theme-specific sidebar styling:** Dedicated `[theme.light.sidebar]` and `[theme.dark.sidebar]` sections with full contrast color sets.
+- **Theme-specific dataframe styling:** `dataframeBorderColor`, `dataframeHeaderBackgroundColor`, and `dataframeHeaderTextColor` defined per mode.
+- **Ten-entry categorical chart palettes:** `chartCategoricalColors` defines 10 entries per mode so Streamlit's Plotly template (`#000001`–`#000010`) substitutes all slots cleanly. In `frontend/app_pages/evaluation.py`, hardcoded bar colors were replaced with canonical system ordering (`_SYSTEM_ORDER = ("traditional_rag", "agentic_rag")`) and separate `go.Bar` traces so both systems stay visually distinct via the theme palette.
+- **Minimal native menu:** `client.toolbarMode = "minimal"` is preserved alongside a concise `menu_items={"About": ...}` entry in `frontend/app.py`, which exposes **only** `System`, `Light`, `Dark`, and `About` (without Print, Record screen, Rerun, Clear cache, or Deploy).
+- **Client-side switching:** Changing appearance updates Emotion's React theme context and browser `localStorage` purely client-side — no Python rerun, no `st.session_state` reset, and no backend API/RAG/session-architecture changes.
 
 ---
 

@@ -1,6 +1,6 @@
 # Deployment Guide
 
-This document describes the production AWS EC2 deployment of **Intelligent Questionnaire RAG** at runtime commit `8d29171f435baa65821602b9bf65b3b970b75a40`.
+This document describes the production AWS EC2 deployment of **Intelligent Questionnaire RAG** (**frontend** runtime commit `5f09a46e78c7fbe1e28bcd8f5d43af935e37ffe2`; **backend** runtime commit `8d29171f435baa65821602b9bf65b3b970b75a40` — unchanged, not rebuilt during Phase F.4).
 
 - **Live Demo URL:** https://intelligent-questionnaire.duckdns.org *(open-access public demonstration — no Basic Auth required on public HTTPS)*
 - **Repository Path on EC2:** `/home/ubuntu/intelligent-questionnaire-rag`
@@ -140,15 +140,20 @@ sha256sum .env > /tmp/env.sha256.pre
 ```
 
 ### Frontend-Only Deployment (Zero Backend Downtime)
-Use when changes touch only `frontend/` or frontend environment variables in `compose.yaml`. Active backend sessions stay alive; open browser tabs briefly disconnect and reset their WebSocket session state.
+Use when changes touch only `frontend/` or frontend environment variables in `compose.yaml`. Active backend sessions stay alive; open browser tabs briefly disconnect and reset their WebSocket `st.session_state` (unlike native client-side theme switching, which preserves session state).
+
+#### Phase F.4 Theme Deployment Verification Notes
+- **Streamlit versions:** Local interactive browser verification ran on Streamlit **`1.68.0`**; production EC2 runs Streamlit **`1.69.0`** (from the cached `frontend/requirements.txt` layer — unchanged during Phase F.4, no dependency upgrade or downgrade occurred).
+- **Config validation:** All `49` theme and security configuration keys passed validation on both `1.68.0` and `1.69.0` with **zero configuration warnings**. Both `.streamlit/config.toml` and `frontend/.streamlit/config.toml` must remain byte-for-byte identical.
+- **Preserved runtime state:** Frontend-only recreation (`docker compose up -d --no-deps --no-build frontend`) succeeded while the backend container ID, image ID, and `StartedAt` timestamp remained unchanged. Existing security flags (`showErrorDetails = false`, `toolbarMode = "minimal"`, `enableXsrfProtection = true`, `gatherUsageStats = false`), backend authentication/session isolation, Nginx checksums, and the `15 MiB` upload limit (`STREAMLIT_SERVER_MAX_UPLOAD_SIZE=15` / `MAX_UPLOAD_SIZE_BYTES=15728640`) remained unchanged.
 
 ```bash
 cd /home/ubuntu/intelligent-questionnaire-rag
 
 # 1. Tag current frontend image for rollback and save metadata outside repo
-mkdir -p /home/ubuntu/rollback-pre-update && chmod 700 /home/ubuntu/rollback-pre-update
-docker tag intelligent-questionnaire-rag-frontend:local intelligent-questionnaire-rag-frontend:rollback-pre-update
-cp compose.yaml /home/ubuntu/rollback-pre-update/compose.yaml.bak
+mkdir -p /home/ubuntu/<rollback-dir> && chmod 700 /home/ubuntu/<rollback-dir>
+docker tag intelligent-questionnaire-rag-frontend:local intelligent-questionnaire-rag-frontend:<rollback-tag>
+cp compose.yaml /home/ubuntu/<rollback-dir>/compose.yaml.bak
 
 # 2. Pull verified fast-forward commit and validate Compose (no secrets printed)
 git pull --ff-only
