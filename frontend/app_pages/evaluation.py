@@ -11,14 +11,18 @@ import streamlit as st
 from frontend.reports import classify_mode, list_report_files, load_csv_report, load_json_report
 from frontend.ui import get_runtime_config
 
+_SYSTEM_ORDER = ("traditional_rag", "agentic_rag")
 _SYSTEM_LABELS = {
     "traditional_rag": "Traditional RAG",
     "agentic_rag": "Agentic RAG",
 }
-_SYSTEM_COLORS = {
-    "traditional_rag": "#64748B",
-    "agentic_rag": "#1D4ED8",
-}
+
+
+def _ordered_systems(available: list[str] | set[str]) -> list[str]:
+    """Return systems in stable visual order so theme chart palette slots stay consistent."""
+    ordered = [s for s in _SYSTEM_ORDER if s in available]
+    ordered.extend(sorted(s for s in available if s not in _SYSTEM_ORDER))
+    return ordered
 
 
 def _grouped_bar_chart(
@@ -30,7 +34,7 @@ def _grouped_bar_chart(
     y_range: tuple[float, float] | None = None,
 ) -> go.Figure | None:
     """Create a grouped Plotly bar chart comparing Traditional vs Agentic RAG."""
-    systems = [s for s in ("traditional_rag", "agentic_rag") if s in aggregates]
+    systems = _ordered_systems(aggregates.keys())
     if not systems:
         return None
 
@@ -51,7 +55,6 @@ def _grouped_bar_chart(
                 name=_SYSTEM_LABELS.get(sys_name, sys_name),
                 x=[label for _, label in metric_specs],
                 y=[0.0 if v is None else float(v) for v in values],
-                marker_color=_SYSTEM_COLORS.get(sys_name, "#2563EB"),
                 text=[("N/A" if v is None else f"{float(v):.3f}") for v in values],
                 textposition="outside",
             )
@@ -282,19 +285,29 @@ def _render_csv_report(df: pd.DataFrame) -> None:
         "`embedding_warmup_ms`. Select the matching `.json` report for full aggregate metadata."
     )
     if "system" in df.columns and "latency_ms" in df.columns:
-        summary = df.groupby("system", dropna=True)["latency_ms"].mean().reset_index()
-        fig = go.Figure(
-            data=[
+        summary = df.groupby("system", dropna=True)["latency_ms"].mean()
+        summary_map = {str(sys_name): float(val) for sys_name, val in summary.items()}
+        fig = go.Figure()
+        for sys_name in _ordered_systems(list(summary_map.keys())):
+            label = _SYSTEM_LABELS.get(sys_name, sys_name)
+            fig.add_trace(
                 go.Bar(
-                    x=[_SYSTEM_LABELS.get(str(s), str(s)) for s in summary["system"]],
-                    y=summary["latency_ms"],
-                    marker_color=[_SYSTEM_COLORS.get(str(s), "#2563EB") for s in summary["system"]],
+                    name=label,
+                    x=[label],
+                    y=[summary_map[sys_name]],
                 )
-            ]
-        )
+            )
         fig.update_layout(
             title="Mean latency by system (ms)",
             yaxis_title="Milliseconds",
+            barmode="stack",
+            legend={
+                "orientation": "h",
+                "yanchor": "bottom",
+                "y": 1.02,
+                "xanchor": "right",
+                "x": 1,
+            },
             height=300,
         )
         st.plotly_chart(

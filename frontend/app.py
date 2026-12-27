@@ -23,6 +23,9 @@ st.set_page_config(
     page_icon=":material/description:",
     layout="wide",
     initial_sidebar_state="expanded",
+    menu_items={
+        "About": "Intelligent Questionnaire RAG — evidence-grounded questionnaire prepopulation."
+    },
 )
 
 init_session_state()

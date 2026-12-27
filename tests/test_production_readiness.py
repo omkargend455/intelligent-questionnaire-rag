@@ -740,13 +740,70 @@ def test_workbook_aggregate_llm_call_budget_caps_total_calls(
 def test_streamlit_deployment_files_and_secrets_fallback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verify root .streamlit/config.toml, isolated frontend deps, and st.secrets resolution."""
+    """Verify dual-mode theme configs, security flags, isolated deps, and st.secrets."""
     repo_root = Path(__file__).resolve().parent.parent
     root_cfg_path = repo_root / ".streamlit" / "config.toml"
+    frontend_cfg_path = repo_root / "frontend" / ".streamlit" / "config.toml"
     assert root_cfg_path.is_file()
-    parsed = tomllib.loads(root_cfg_path.read_text(encoding="utf-8"))
+    assert frontend_cfg_path.is_file()
+
+    root_raw = root_cfg_path.read_bytes()
+    frontend_raw = frontend_cfg_path.read_bytes()
+    assert root_raw == frontend_raw
+
+    parsed = tomllib.loads(root_raw.decode("utf-8"))
+    # Security & privacy settings preserved
     assert parsed["client"]["showErrorDetails"] is False
+    assert parsed["client"]["toolbarMode"] == "minimal"
+    assert parsed["browser"]["gatherUsageStats"] is False
+    assert parsed["server"]["headless"] is True
+    assert parsed["server"]["enableCORS"] is True
     assert parsed["server"]["enableXsrfProtection"] is True
+
+    # Native dual-mode theme sections (enables System / Light / Dark without locking appearance)
+    theme = parsed["theme"]
+    assert "base" not in theme
+    assert theme["font"] == "sans serif"
+    assert theme["showWidgetBorder"] is True
+    assert theme["showSidebarBorder"] is True
+
+    required_color_keys = (
+        "primaryColor",
+        "backgroundColor",
+        "secondaryBackgroundColor",
+        "textColor",
+        "linkColor",
+        "borderColor",
+        "codeBackgroundColor",
+        "codeTextColor",
+    )
+    for mode in ("light", "dark"):
+        section = theme[mode]
+        for key in required_color_keys:
+            assert section.get(key), f"Missing theme.{mode}.{key}"
+        assert section.get("dataframeBorderColor")
+        assert section.get("dataframeHeaderBackgroundColor")
+        assert section.get("dataframeHeaderTextColor")
+        # Streamlit's Plotly template replaces 10 placeholders (#000001..#000010) by index;
+        # fewer than 10 colors yields "undefined" entries and triggers Plotly's default palette.
+        assert len(section.get("chartCategoricalColors", [])) == 10
+
+        sidebar = section["sidebar"]
+        for key in required_color_keys:
+            assert sidebar.get(key), f"Missing theme.{mode}.sidebar.{key}"
+
+    # Native About menu entry present in entrypoint so minimal toolbar exposes theme switcher
+    app_source = (repo_root / "frontend" / "app.py").read_text(encoding="utf-8")
+    assert "menu_items=" in app_source
+    assert '"About":' in app_source
+
+    # Evaluation charts avoid hardcoded dark-unfriendly marker_color values
+    eval_source = (repo_root / "frontend" / "app_pages" / "evaluation.py").read_text(
+        encoding="utf-8"
+    )
+    assert "marker_color=" not in eval_source
+    assert "_SYSTEM_COLORS" not in eval_source
+    assert "_SYSTEM_ORDER" in eval_source
 
     frontend_reqs = (
         (repo_root / "frontend" / "requirements.txt").read_text(encoding="utf-8").lower()
@@ -773,3 +830,84 @@ def test_streamlit_deployment_files_and_secrets_fallback(
     assert cfg.is_api_key_configured is True
     assert cfg.api_key_source == "secrets:BACKEND_API_KEY"
     assert "cloud-secret-value" not in str(cfg.public_summary())
+
+
+def test_evaluation_dashboard_charts_remain_theme_aware_and_distinguishable(
+    tmp_path: Path,
+) -> None:
+    """Verify Evaluation Dashboard keeps both systems separate with no hardcoded bar colors."""
+    import json
+
+    from streamlit.testing.v1 import AppTest
+
+    eval_page = Path(__file__).resolve().parent.parent / "frontend" / "app_pages" / "evaluation.py"
+    csv_report = tmp_path / "eval_mocked_llm_test.csv"
+    csv_report.write_text(
+        "question_id,system,mode,latency_ms\n"
+        "q1,agentic_rag,mocked_llm,120.0\n"
+        "q1,traditional_rag,mocked_llm,95.0\n",
+        encoding="utf-8",
+    )
+    json_report = tmp_path / "eval_retrieval_only_test.json"
+    json_report.write_text(
+        json.dumps(
+            {
+                "generated_at": "2026-12-28T00:00:00+00:00",
+                "dataset_version": "1.0.0",
+                "mode": "retrieval_only",
+                "top_k": 5,
+                "min_score": 0.0,
+                "question_count": 2,
+                "embedding_model": "all-MiniLM-L6-v2",
+                "embedding_warmup_ms": 100.0,
+                "llm_model": None,
+                "aggregates": {
+                    "agentic_rag": {
+                        "mean_precision_at_k": 0.6,
+                        "mean_recall_at_k": 0.8,
+                        "mrr": 0.9,
+                        "relevant_evidence_rate": 1.0,
+                        "mean_cumulative_recall": 0.9,
+                        "mean_latency_ms": 12.0,
+                    },
+                    "traditional_rag": {
+                        "mean_precision_at_k": 0.5,
+                        "mean_recall_at_k": 0.7,
+                        "mrr": 0.8,
+                        "relevant_evidence_rate": 1.0,
+                        "mean_cumulative_recall": 0.7,
+                        "mean_latency_ms": 10.0,
+                    },
+                },
+                "results": [],
+                "methodology_notes": ["Offline test report."],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    cfg = frontend_config.FrontendConfig(reports_dir=tmp_path, session_mode_enabled=False)
+    with patch("frontend.ui.get_runtime_config", return_value=cfg):
+        at = AppTest.from_file(str(eval_page), default_timeout=10).run()
+        assert not at.exception
+        # Exercise JSON report selection
+        at.selectbox[0].set_value(json_report.name).run()
+        assert not at.exception
+        charts_json = [c.proto.spec for c in at.get("plotly_chart")]
+        assert len(charts_json) >= 2
+        for raw_spec in charts_json:
+            spec = json.loads(raw_spec)
+            names = [trace.get("name") for trace in spec["data"]]
+            assert names == ["Traditional RAG", "Agentic RAG"]
+            for trace in spec["data"]:
+                assert "color" not in trace.get("marker", {})
+
+        # Exercise CSV report selection
+        at.selectbox[0].set_value(csv_report.name).run()
+        assert not at.exception
+        charts_csv = [c.proto.spec for c in at.get("plotly_chart")]
+        assert len(charts_csv) == 1
+        csv_spec = json.loads(charts_csv[0])
+        assert [t.get("name") for t in csv_spec["data"]] == ["Traditional RAG", "Agentic RAG"]
+        for trace in csv_spec["data"]:
+            assert "color" not in trace.get("marker", {})
