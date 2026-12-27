@@ -15,6 +15,7 @@ from frontend.ui import (
     get_runtime_config,
     render_api_error,
     render_correlation_id,
+    render_public_demo_notice,
     render_status_badge,
 )
 
@@ -33,6 +34,9 @@ with action_col:
         st.session_state["dashboard_probe_nonce"] = (
             st.session_state.get("dashboard_probe_nonce", 0) + 1
         )
+
+if config.session_mode_enabled:
+    render_public_demo_notice()
 
 health_data: dict | None = None
 health_req_id: str | None = None

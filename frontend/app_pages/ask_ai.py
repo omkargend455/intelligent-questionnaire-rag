@@ -17,6 +17,7 @@ from frontend.ui import (
     get_runtime_config,
     render_api_error,
     render_correlation_id,
+    render_public_demo_notice,
     render_status_badge,
 )
 
@@ -28,6 +29,9 @@ st.caption(
     "Ask an individual questionnaire question against indexed PDF evidence and inspect "
     "citations, validation status, and Agentic RAG workflow telemetry."
 )
+
+if config.session_mode_enabled:
+    render_public_demo_notice()
 
 if config.session_mode_enabled and st.session_state.get("workspace_status") == "mismatch":
     st.error(

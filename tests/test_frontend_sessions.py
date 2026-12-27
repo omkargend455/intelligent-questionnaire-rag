@@ -26,7 +26,12 @@ from frontend.session import (
     is_session_kb_empty,
     load_backend_public_limits,
 )
-from frontend.ui import TEMPORARY_WORKSPACE_WARNING, format_mib
+from frontend.ui import (
+    GEMINI_API_TERMS_URL,
+    PUBLIC_DEMO_PRIVACY_NOTICE,
+    TEMPORARY_WORKSPACE_WARNING,
+    format_mib,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = REPO_ROOT / "frontend"
@@ -953,3 +958,71 @@ def test_compose_frontend_upload_limit_default() -> None:
     compose_text = (REPO_ROOT / "compose.yaml").read_text(encoding="utf-8")
     expected = "STREAMLIT_SERVER_MAX_UPLOAD_SIZE: ${STREAMLIT_SERVER_MAX_UPLOAD_SIZE:-15}"
     assert expected in compose_text
+
+
+@pytest.mark.parametrize(
+    ("page_rel", "expect_in_info"),
+    [
+        ("app_pages/dashboard.py", False),
+        ("app_pages/documents.py", True),
+        ("app_pages/ask_ai.py", False),
+        ("app_pages/questionnaires.py", False),
+    ],
+)
+def test_apptest_public_demo_privacy_notice_on_all_core_pages(
+    tmp_path: Path, page_rel: str, expect_in_info: bool
+) -> None:
+    cfg = _session_config(tmp_path, enabled=True)
+    state: dict = {"seq": 0, "sessions": {}, "calls": []}
+    factory = _make_client_factory(_build_session_backend_handler(state))
+
+    with (
+        patch("frontend.ui.get_runtime_config", return_value=cfg),
+        patch("frontend.ui.get_configured_client", side_effect=factory),
+    ):
+        at = AppTest.from_file(str(FRONTEND_DIR / page_rel), default_timeout=10)
+        at.session_state["populated_runs"] = {}
+        at.session_state["ask_ai_history"] = []
+        at.run()
+        assert not at.exception
+        container = at.info if expect_in_info else at.warning
+        combined = " ".join(el.value for el in container)
+        assert PUBLIC_DEMO_PRIVACY_NOTICE in combined
+        assert GEMINI_API_TERMS_URL in combined
+        if expect_in_info:
+            assert TEMPORARY_WORKSPACE_WARNING in combined
+            assert "Clear workspace" in combined
+
+
+def test_public_demo_privacy_notice_hidden_in_shared_mode(tmp_path: Path) -> None:
+    cfg = _session_config(tmp_path, enabled=False)
+    state: dict = {"seq": 0, "sessions": {}, "calls": []}
+    factory = _make_client_factory(_build_session_backend_handler(state))
+
+    with (
+        patch("frontend.ui.get_runtime_config", return_value=cfg),
+        patch("frontend.ui.get_configured_client", side_effect=factory),
+    ):
+        for page_rel in (
+            "app_pages/dashboard.py",
+            "app_pages/documents.py",
+            "app_pages/ask_ai.py",
+            "app_pages/questionnaires.py",
+        ):
+            at = AppTest.from_file(str(FRONTEND_DIR / page_rel), default_timeout=10)
+            at.session_state["populated_runs"] = {}
+            at.session_state["ask_ai_history"] = []
+            at.run()
+            assert not at.exception
+            combined = " ".join(el.value for el in list(at.info) + list(at.warning))
+            assert PUBLIC_DEMO_PRIVACY_NOTICE not in combined
+
+
+def test_privacy_notice_text_defined_once_in_shared_ui() -> None:
+    snippet = "public demonstration using Google Gemini's free tier"
+    hits = [
+        p.name
+        for p in FRONTEND_DIR.rglob("*.py")
+        if snippet in p.read_text(encoding="utf-8")
+    ]
+    assert hits == ["ui.py"]

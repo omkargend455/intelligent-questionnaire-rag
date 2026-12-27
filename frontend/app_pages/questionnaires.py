@@ -21,6 +21,7 @@ from frontend.ui import (
     read_populated_workbook_preview,
     render_api_error,
     render_correlation_id,
+    render_public_demo_notice,
     render_status_badge,
 )
 
@@ -32,6 +33,9 @@ st.caption(
     "Upload an `.xlsx` security or compliance questionnaire, preview parsed questions "
     "without consuming LLM quota, then explicitly confirm before generating answers."
 )
+
+if config.session_mode_enabled:
+    render_public_demo_notice()
 
 if config.session_mode_enabled:
     if st.session_state.get("workspace_status") == "mismatch":

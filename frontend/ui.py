@@ -297,6 +297,13 @@ def read_populated_workbook_preview(
     return df, selected_sheet, counts
 
 
+GEMINI_API_TERMS_URL = "https://aistudio.google.com/docs/terms"
+PUBLIC_DEMO_PRIVACY_NOTICE = (
+    "This is a public demonstration using Google Gemini's free tier. Your questions and "
+    "relevant excerpts from uploaded documents may be sent to Google Gemini for AI "
+    "processing. Do not upload confidential, sensitive, personal, or proprietary "
+    "information. Use only public or synthetic test documents."
+)
 TEMPORARY_WORKSPACE_WARNING = (
     "Workspaces are temporary. Refreshing this page or opening a new tab starts a "
     "separate workspace. Previous workspaces expire automatically. Download your "
@@ -311,19 +318,24 @@ def format_mib(num_bytes: Any) -> str:
     return f"{num_bytes / (1024 * 1024):.1f} MiB"
 
 
+def render_public_demo_notice() -> None:
+    """Display a compact, clearly visible public-demo Gemini privacy notice."""
+    st.warning(
+        f"**Public Demo Privacy Notice:** {PUBLIC_DEMO_PRIVACY_NOTICE} "
+        f"See the [Gemini API Additional Terms of Service]({GEMINI_API_TERMS_URL})."
+    )
+
+
 def render_privacy_notice() -> None:
     """Display concise, honest data-handling notice before document upload in session mode."""
     st.info(
         "**Temporary Workspace Privacy Notice**\n\n"
+        f"- {PUBLIC_DEMO_PRIVACY_NOTICE} "
+        f"See the [Gemini API Additional Terms of Service]({GEMINI_API_TERMS_URL}).\n"
         f"- {TEMPORARY_WORKSPACE_WARNING}\n"
         "- Closing a tab may leave its backend workspace active until automatic expiry "
         "(configured inactivity or maximum lifetime).\n"
         "- Backend restarts invalidate temporary sessions.\n"
-        "- Relevant document excerpts and your questions may be sent to Google Gemini for answer "
-        "generation.\n"
-        "- Upload only documents you are authorized to process, and avoid confidential or "
-        "sensitive material unless you understand and accept applicable provider data-handling "
-        "terms.\n"
         "- Clicking **Clear workspace** deletes temporary backend storage, but does not imply "
         "deletion of data already processed by external providers."
     )
